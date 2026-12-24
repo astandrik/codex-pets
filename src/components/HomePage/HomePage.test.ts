@@ -84,11 +84,35 @@ describe("HomePage visible content", () => {
     );
   });
 
+  it("renders a direct link for each community project in the initial HTML", () => {
+    const container = renderHomePage();
+    const links = container.querySelectorAll<HTMLAnchorElement>(
+      '[aria-labelledby="community-projects"] a[href]',
+    );
+
+    expect(Array.from(links, (link) => [link.textContent, link.href])).toEqual([
+      [
+        "Tokeni Bar",
+        "https://github.com/beez-team/tokeni-bar/blob/main/docs/COMPANION_PACKS.md#import-and-apply-an-appearance",
+      ],
+      ["CanvasTTY Music", "https://github.com/Alitryel/canvastty-music"],
+      [
+        "LaAzienda",
+        "https://github.com/VincentL01/LaAzienda#character-packs",
+      ],
+    ]);
+    for (const link of links) {
+      expect(link.querySelector("img")).not.toBeNull();
+      expect(link.relList.contains("nofollow")).toBe(false);
+    }
+  });
+
   it("hides repeated landing content on numbered catalog pages", () => {
     const container = renderHomePage({ showLandingContent: false });
 
     expect(container.querySelector(".home-hero-card")).toBeNull();
     expect(container.querySelector(".home-ask-ai")).toBeNull();
+    expect(container.querySelector("#community-projects")).toBeNull();
     expect(container.querySelector("#gallery h1")?.textContent).toContain(
       "Codex Pets gallery",
     );
