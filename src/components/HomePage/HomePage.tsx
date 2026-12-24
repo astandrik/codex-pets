@@ -21,6 +21,7 @@ import {
   ASK_AI_HOME,
   ASK_AI_PRODUCT_NAME,
 } from "@/components/AskAI/ask-ai-content";
+import { CommunityProjects } from "@/components/CommunityProjects/CommunityProjects";
 import { BEST_CODEX_PETS_GUIDE_PATH } from "@/lib/guides/best-codex-pets";
 import { AI_PET_GENERATOR_PATH } from "@/lib/guides/ai-pet-generator";
 import {
@@ -278,6 +279,7 @@ export function HomePage({
 
         {catalog}
       </section>
+      {showLandingContent ? <CommunityProjects placement="home" /> : null}
     </Container>
   );
 }

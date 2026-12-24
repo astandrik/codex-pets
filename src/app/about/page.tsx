@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { ArrowRight, Check, Plus, TerminalLine } from "@gravity-ui/icons";
+import { CommunityProjects } from "@/components/CommunityProjects/CommunityProjects";
 import {
   Button,
   Container,
@@ -210,6 +211,8 @@ export default function AboutPage() {
             sitemap, and public manifest.
           </Text>
         </article>
+
+        <CommunityProjects placement="about" />
 
         <article className="about-section">
           <Text variant="display-1" as="h2">
