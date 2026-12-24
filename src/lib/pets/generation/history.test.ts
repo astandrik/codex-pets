@@ -40,6 +40,8 @@ describe("private browser generation history",()=>{
  it("validates the exact requested capability and ignores server-supplied URLs or private fields",()=>{
   const value={generationId:id,status:"completed",expiresAt:expires,progress:{completedSteps:12,totalSteps:12},pet:{displayName:"Synthetic",zipUrl:"https://evil.example"},prompt:"private"};
   expect(parseHistoryGeneration(value,id)).toEqual({generationId:id,status:"completed",expiresAt:expires,progress:{completedSteps:12,totalSteps:12},pet:{displayName:"Synthetic"}});
+  expect(parseHistoryGeneration({...value,metadata:{revision:3,description:"private",tags:["hidden"]}},id)?.metadata).toEqual({revision:3});
+  expect(parseHistoryGeneration({...value,metadata:{revision:-1}},id)).toBeNull();
   expect(parseHistoryGeneration({...value,generationId:"b".repeat(64)},id)).toBeNull();
   expect(parseHistoryGeneration({...value,progress:{completedSteps:13,totalSteps:12}},id)).toBeNull();
  });

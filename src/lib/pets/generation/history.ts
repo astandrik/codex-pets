@@ -310,6 +310,7 @@ const historyGenerationSchema = z.object({
   baseRepair: baseRepairProgressSchema.optional(),
   continuation: z.object({sourceGenerationId:z.string().regex(ID),mode:z.enum(["rebuild","regenerate"])}).optional(),
   pet: z.object({ displayName: z.string().min(1).max(80) }).optional(),
+  metadata: z.object({revision: z.number().int().nonnegative()}).optional(),
   animationRevision: z.object({sourceGenerationId: z.string().regex(ID).optional(), acceptedAt: z.number().optional()}).optional(),
   error: z.object({ code: z.string().regex(/^[a-z_]{1,64}$/) }).optional(),
 });

@@ -8,11 +8,12 @@ import {withBasePath} from "@/lib/base-path";
 import type {HistoryGeneration} from "@/lib/pets/generation/history";
 import {getPetSheet, inferSpriteVersionNumber} from "@/lib/pets/types";
 
-export function GenerationThumbnail({generationId, generation, expired, refreshKey=0, onUnavailable}: {
+export function GenerationThumbnail({generationId, generation, expired, refreshKey=0, onReady, onUnavailable}: {
   generationId: string;
   generation?: HistoryGeneration;
   expired: boolean;
   refreshKey?: number;
+  onReady?: () => void;
   onUnavailable?: () => void;
 }) {
   const atlas = !generation?.baseUrl && generation?.status === "completed";
@@ -23,11 +24,11 @@ export function GenerationThumbnail({generationId, generation, expired, refreshK
     else if (atlas) url = withBasePath(`/api/pet-generations/${generationId}/files/spritesheet.webp`);
   }
   return <div className="my-generations__thumbnail" aria-hidden="true">
-    {url ? <ThumbnailImage key={url} url={url} atlas={atlas} refreshKey={refreshKey} onUnavailable={onUnavailable}/> : <Icon data={Picture} size={24}/>}
+    {url ? <ThumbnailImage key={url} url={url} atlas={atlas} refreshKey={refreshKey} onReady={onReady} onUnavailable={onUnavailable}/> : <Icon data={Picture} size={24}/>}
   </div>;
 }
 
-function ThumbnailImage({url, atlas, refreshKey, onUnavailable}: {url: string; atlas: boolean; refreshKey:number; onUnavailable?:()=>void}) {
+function ThumbnailImage({url, atlas, refreshKey, onReady, onUnavailable}: {url: string; atlas: boolean; refreshKey:number; onReady?:()=>void; onUnavailable?:()=>void}) {
   const [imageState,setImage]=useState<{status:"loading"|"ready"|"failed";refreshKey:number}>({status:"loading",refreshKey});
   if(imageState.refreshKey!==refreshKey)setImage({...imageState,refreshKey,status:imageState.status==="failed"?"loading":imageState.status});
   const status=imageState.status;
@@ -49,6 +50,7 @@ function ThumbnailImage({url, atlas, refreshKey, onUnavailable}: {url: string; a
       const invalid=atlas && !inferSpriteVersionNumber(naturalWidth, naturalHeight);
       setImage(current=>({...current,status:invalid ? "failed" : "ready"}));
       if(invalid)onUnavailable?.();
+      else onReady?.();
     }}
     onError={() => {setImage(current=>({...current,status:"failed"}));onUnavailable?.();}}
   />;
