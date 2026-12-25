@@ -29,8 +29,11 @@ import {
   type HomeHeroPet,
 } from "@/components/HomePage/HomeHeroPetPicker";
 import { withBasePath } from "@/lib/base-path";
-import { pickRandomHeroPetIndex } from "@/components/HomePage/home-hero-random";
-import { buildHomeRecommendationEntryPoints } from "@/components/HomePage/recommendation-entry-points";
+import { pickRandomHeroPetIndex, sampleHeroPets } from "@/components/HomePage/home-hero-random";
+import {
+  buildHomeRecommendationEntryPoints,
+  HOME_FEATURED_PET_LIMIT,
+} from "@/components/HomePage/recommendation-entry-points";
 import type { PublicPetSummary } from "@/lib/pets/types";
 
 type HomePageProps = {
@@ -48,7 +51,9 @@ export function HomePage({
   showLandingContent,
   catalog,
 }: HomePageProps) {
-  const heroPets = showLandingContent ? pets.map(toHomeHeroPet) : [];
+  const heroPets = showLandingContent
+    ? sampleHeroPets(pets, HOME_FEATURED_PET_LIMIT).map(toHomeHeroPet)
+    : [];
   const initialHeroPetIndex = pickRandomHeroPetIndex(heroPets.length) ?? 0;
   const recommendationEntryPoints = showLandingContent
     ? buildHomeRecommendationEntryPoints(pets)

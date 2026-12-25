@@ -3,6 +3,23 @@ type PickRandomHeroPetIndexOptions = {
   random?: () => number;
 };
 
+export function sampleHeroPets<T>(
+  pets: readonly T[],
+  limit: number,
+  random: () => number = Math.random,
+): readonly T[] {
+  if (!Number.isInteger(limit) || limit <= 0) return [];
+  if (pets.length <= limit) return pets;
+
+  // Floyd's algorithm samples without replacement using only one draw per slot.
+  const indexes = new Set<number>();
+  for (let i = pets.length - limit; i < pets.length; i++) {
+    const index = randomInt(i + 1, random);
+    indexes.add(indexes.has(index) ? i : index);
+  }
+  return Array.from(indexes, index => pets[index]);
+}
+
 export function pickRandomHeroPetIndex(
   length: number,
   currentIndex: number | null = null,
