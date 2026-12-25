@@ -133,31 +133,35 @@ export function decodeRelatedPetV24Vector(
     : null;
 }
 
+type VectorMap = ReadonlyMap<string, readonly number[]>;
+
+function squaredNorm(vector: readonly number[]) {
+  let sum = 0;
+  for (const value of vector) sum += value * value;
+  return sum;
+}
+
 export function cosineSimilarityV24(
   left: readonly number[],
   right: readonly number[],
 ): number | null {
-  if (
-    left.length === 0 ||
-    left.length !== right.length ||
-    left.some((value) => !Number.isFinite(value)) ||
-    right.some((value) => !Number.isFinite(value))
-  ) {
+  return cosineWithNorms(left, right, squaredNorm(left), squaredNorm(right));
+}
+
+function cosineWithNorms(
+  left: readonly number[],
+  right: readonly number[],
+  leftSquaredNorm: number,
+  rightSquaredNorm: number,
+): number | null {
+  if (left.length !== right.length || !leftSquaredNorm || !rightSquaredNorm) {
     return null;
   }
 
   let dotProduct = 0;
-  let leftSquaredNorm = 0;
-  let rightSquaredNorm = 0;
   for (let index = 0; index < left.length; index += 1) {
-    const leftValue = left[index] ?? 0;
-    const rightValue = right[index] ?? 0;
-    dotProduct += leftValue * rightValue;
-    leftSquaredNorm += leftValue * leftValue;
-    rightSquaredNorm += rightValue * rightValue;
+    dotProduct += left[index] * right[index];
   }
-  if (leftSquaredNorm === 0 || rightSquaredNorm === 0) return null;
-
   const similarity = dotProduct / Math.sqrt(leftSquaredNorm * rightSquaredNorm);
   return Number.isFinite(similarity)
     ? Math.max(-1, Math.min(1, similarity))
@@ -166,22 +170,41 @@ export function cosineSimilarityV24(
 
 export function rankRelatedPetV24VectorMatches(
   sourceSlug: string,
-  sourceVectors: ReadonlyMap<string, readonly number[]>,
-  candidateVectors: ReadonlyMap<string, readonly number[]> = sourceVectors,
+  sourceVectors: VectorMap,
+  candidateVectors: VectorMap = sourceVectors,
 ): RelatedPetV24Similarity[] {
-  const sourceVector = sourceVectors.get(sourceSlug);
-  if (!sourceVector) return [];
+  return createVectorMatcher(sourceVectors, candidateVectors)(sourceSlug);
+}
 
-  const matches: RelatedPetV24Similarity[] = [];
-  for (const [slug, vector] of candidateVectors) {
-    if (slug === sourceSlug) continue;
-    const score = cosineSimilarityV24(sourceVector, vector);
-    if (score !== null) matches.push({ slug, score });
+function createVectorMatcher(
+  queries?: VectorMap,
+  documents?: VectorMap,
+  candidates?: ReadonlySet<string>,
+) {
+  if (!queries || !documents) return () => [];
+  // Retain one norm per document. Normalize the dot product in the original
+  // order so scores at the qualification thresholds and ties stay identical.
+  const entries: Array<{ slug: string; vector: readonly number[]; norm: number }> = [];
+  for (const [slug, vector] of documents) {
+    if (candidates && !candidates.has(slug)) continue;
+    entries.push({ slug, vector, norm: squaredNorm(vector) });
   }
-  return matches.toSorted(
-    (left, right) =>
-      right.score - left.score || left.slug.localeCompare(right.slug),
-  );
+  return (sourceSlug: string): RelatedPetV24Similarity[] => {
+    const source = queries.get(sourceSlug);
+    if (!source) return [];
+    const norm = squaredNorm(source);
+    const matches: RelatedPetV24Similarity[] = [];
+    for (const entry of entries) {
+      if (entry.slug === sourceSlug) continue;
+      const score = cosineWithNorms(source, entry.vector, norm, entry.norm);
+      if (score !== null) matches.push({ slug: entry.slug, score });
+    }
+    return matches.sort(compareSimilarity);
+  };
+}
+
+function compareSimilarity(left: RelatedPetV24Similarity, right: RelatedPetV24Similarity) {
+  return right.score - left.score || left.slug.localeCompare(right.slug);
 }
 
 export function rankRelatedPetsV24(input: RelatedPetsV24RankingInput): string[] {
@@ -191,19 +214,48 @@ export function rankRelatedPetsV24(input: RelatedPetsV24RankingInput): string[] 
 export function rankRelatedPetsV24WithDiagnostics(
   input: RelatedPetsV24RankingInput,
 ): RelatedPetsV24RankingResult {
+  return rankSparseFallback(input, prepareCatalog(input, input.source.slug));
+}
+
+type RankingCatalog = Omit<RelatedPetsV24RankingInput, "source" | "precomputedMatches">;
+
+export function createRelatedPetsV24CatalogRanker(input: RankingCatalog) {
+  const catalog = prepareCatalog(input);
+  return (source: RelatedPetCandidate) =>
+    rankSparseFallback({ ...input, source }, catalog).slugs;
+}
+
+function prepareCatalog(input: RankingCatalog, extraSourceSlug?: string) {
   if (input.profile.strategy !== "sparse-fallback-v24") {
     throw new Error("Unsupported related-pets ranking strategy.");
   }
   const candidatesBySlug = new Map<string, RelatedPetCandidate>();
+  const tagsBySlug = new Map<string, ReadonlySet<string>>();
   for (const candidate of input.candidates) {
-    if (!candidatesBySlug.has(candidate.slug)) {
+    if (candidate.slug && !candidatesBySlug.has(candidate.slug)) {
       candidatesBySlug.set(candidate.slug, candidate);
+      tagsBySlug.set(candidate.slug, createRelatedPetFallbackTagSet(candidate.tags));
     }
   }
-  return rankSparseFallback({
-    ...input,
-    candidates: Array.from(candidatesBySlug.values()),
-  });
+  const slugs = new Set(candidatesBySlug.keys());
+  const scopedAnnotations = new Map<string, ResolvedRelatedPetAnnotation>();
+  for (const [slug, annotation] of input.annotations ?? []) {
+    if (slugs.has(slug) || slug === extraSourceSlug) scopedAnnotations.set(slug, annotation);
+  }
+  return {
+    candidatesBySlug,
+    tagsBySlug,
+    slugs: [...slugs],
+    annotations: applyRelatedPetsRelationPolicy({
+      annotations: scopedAnnotations,
+      revision: input.profile.relationPolicyRevision,
+    }),
+    text: createVectorMatcher(input.textQueryVectors, input.textDocumentVectors, slugs),
+    annotation: createVectorMatcher(input.annotationQueryVectors, input.annotationDocumentVectors, slugs),
+    visual: input.profile.visualMinSimilarity === null
+      ? () => []
+      : createVectorMatcher(input.visualVectors, input.visualVectors, slugs),
+  };
 }
 
 const TIER_ORDER: Readonly<Record<RelatedPetV24RankingTier, number>> = {
@@ -218,6 +270,7 @@ const TIER_ORDER: Readonly<Record<RelatedPetV24RankingTier, number>> = {
 
 function rankSparseFallback(
   input: RelatedPetsV24RankingInput,
+  catalog: ReturnType<typeof prepareCatalog>,
 ): RelatedPetsV24RankingResult {
   assertCosineThreshold("annotation", input.profile.annotationMinSimilarity);
   assertCosineThreshold("text", input.profile.textMinSimilarity);
@@ -231,65 +284,33 @@ function rankSparseFallback(
     throw new Error("Unsupported related-pets fallback policy revision.");
   }
 
-  const candidateSlugs = uniqueCandidateSlugs(input.candidates, input.source.slug);
-  const candidateSlugSet = new Set(candidateSlugs);
-  const textMatches = normalizeCandidateMatches(
-    input.precomputedMatches?.text ??
-    (input.textQueryVectors && input.textDocumentVectors
-      ? rankRelatedPetV24VectorMatches(
-          input.source.slug,
-          input.textQueryVectors,
-          input.textDocumentVectors,
-        )
-      : []),
-    candidateSlugSet,
-  );
-  const annotationMatches = normalizeCandidateMatches(
-    input.precomputedMatches?.annotation ??
-    (input.annotationQueryVectors && input.annotationDocumentVectors
-      ? rankRelatedPetV24VectorMatches(
-          input.source.slug,
-          input.annotationQueryVectors,
-          input.annotationDocumentVectors,
-        )
-      : []),
-    candidateSlugSet,
-  );
-  const visualMatches = input.profile.visualMinSimilarity === null
-    ? []
-    : normalizeCandidateMatches(
-        input.precomputedMatches?.visual ??
-        (input.visualVectors
-          ? rankRelatedPetV24VectorMatches(input.source.slug, input.visualVectors)
-          : []),
-        candidateSlugSet,
-      );
-  const textRanks = rankingPositions(textMatches);
-  const annotationRanks = rankingPositions(annotationMatches);
-  const visualRanks = rankingPositions(visualMatches);
-  const textScores = scoreMap(textMatches);
-  const annotationScores = scoreMap(annotationMatches);
-  const visualScores = scoreMap(visualMatches);
-  const scopedAnnotations = new Map<string, ResolvedRelatedPetAnnotation>();
-  for (const slug of [input.source.slug, ...candidateSlugs]) {
-    const annotation = input.annotations?.get(slug);
-    if (annotation) scopedAnnotations.set(slug, annotation);
-  }
-  const annotations = applyRelatedPetsRelationPolicy({
-    annotations: scopedAnnotations,
-    revision: input.profile.relationPolicyRevision,
-  });
+  const { candidatesBySlug, annotations, tagsBySlug } = catalog;
+  const candidateSlugs = catalog.slugs.filter(slug => slug !== input.source.slug);
+  const precomputed = input.precomputedMatches;
+  const allowed = precomputed ? new Set(candidateSlugs) : null;
+  const textMatches = precomputed && allowed
+    ? normalizeCandidateMatches(precomputed.text, allowed)
+    : catalog.text(input.source.slug);
+  const annotationMatches = precomputed && allowed
+    ? normalizeCandidateMatches(precomputed.annotation, allowed)
+    : catalog.annotation(input.source.slug);
+  const visualMatches = precomputed && allowed && input.profile.visualMinSimilarity !== null
+    ? normalizeCandidateMatches(precomputed.visual, allowed)
+    : catalog.visual(input.source.slug);
+  const textBySlug = indexMatches(textMatches);
+  const annotationBySlug = indexMatches(annotationMatches);
+  const visualBySlug = indexMatches(visualMatches);
   const sourceAnnotation = annotations.get(input.source.slug) ?? null;
-  const candidatesBySlug = new Map(
-    input.candidates.map((candidate) => [candidate.slug, candidate]),
-  );
   const sourceTags = createRelatedPetFallbackTagSet(input.source.tags);
   const diagnostics = candidateSlugs.map((slug, candidateIndex) => {
-    const candidate = candidatesBySlug.get(slug);
+    const candidateTags = tagsBySlug.get(slug);
     const candidateAnnotation = annotations.get(slug) ?? null;
-    const textSimilarity = textScores.get(slug) ?? null;
-    const annotationSimilarity = annotationScores.get(slug) ?? null;
-    const visualSimilarity = visualScores.get(slug) ?? null;
+    const text = textBySlug.get(slug);
+    const annotation = annotationBySlug.get(slug);
+    const visual = visualBySlug.get(slug);
+    const textSimilarity = text?.score ?? null;
+    const annotationSimilarity = annotation?.score ?? null;
+    const visualSimilarity = visual?.score ?? null;
     const passesText = textSimilarity !== null &&
       textSimilarity >= input.profile.textMinSimilarity;
     const passesAnnotation = annotationSimilarity !== null &&
@@ -306,14 +327,14 @@ function rankSparseFallback(
     const qualified = isQualifiedTier(relation.tier);
     const contributions = qualified
       ? {
-          text: rrfContribution(textRanks.get(slug) ?? null, 1),
+          text: rrfContribution(text?.rank ?? null, 1),
           annotation: rrfContribution(
-            annotationRanks.get(slug) ?? null,
+            annotation?.rank ?? null,
             input.profile.annotationWeight,
           ),
           visual: passesVisual
             ? rrfContribution(
-                visualRanks.get(slug) ?? null,
+                visual?.rank ?? null,
                 input.profile.visualWeight,
               )
             : 0,
@@ -323,14 +344,14 @@ function rankSparseFallback(
       slug,
       tier: relation.tier,
       candidateRank: candidateIndex + 1,
-      textRank: textRanks.get(slug) ?? null,
-      annotationRank: annotationRanks.get(slug) ?? null,
-      visualRank: visualRanks.get(slug) ?? null,
+      textRank: text?.rank ?? null,
+      annotationRank: annotation?.rank ?? null,
+      visualRank: visual?.rank ?? null,
       textSimilarity,
       annotationSimilarity,
       visualSimilarity,
-      sharedTopicCount: candidate
-        ? countSharedRelatedPetFallbackTags(sourceTags, candidate.tags)
+      sharedTopicCount: candidateTags
+        ? countSharedRelatedPetFallbackTags(sourceTags, candidateTags)
         : 0,
       sparseFallbackRank: null,
       textMinSimilarity: input.profile.textMinSimilarity,
@@ -530,8 +551,9 @@ function intersection(
   left: readonly string[] | undefined,
   right: readonly string[] | undefined,
 ): string[] {
-  const rightSet = new Set(right ?? []);
-  return (left ?? []).filter((value) => rightSet.has(value)).toSorted();
+  if (!left?.length || !right?.length) return [];
+  const rightSet = new Set(right);
+  return left.filter((value) => rightSet.has(value)).toSorted();
 }
 
 function compareDiagnostics(
@@ -553,16 +575,12 @@ function compareDiagnostics(
     left.slug.localeCompare(right.slug);
 }
 
-function scoreMap(
-  matches: readonly RelatedPetV24Similarity[],
-): Map<string, number> {
-  return new Map(matches.map(({ slug, score }) => [slug, score]));
-}
-
-function rankingPositions(
-  matches: readonly RelatedPetV24Similarity[],
-): Map<string, number> {
-  return new Map(matches.map(({ slug }, index) => [slug, index + 1]));
+function indexMatches(matches: readonly RelatedPetV24Similarity[]) {
+  const bySlug = new Map<string, { rank: number; score: number }>();
+  matches.forEach(({ slug, score }, index) => {
+    bySlug.set(slug, { rank: index + 1, score });
+  });
+  return bySlug;
 }
 
 function normalizeCandidateMatches(
@@ -585,9 +603,7 @@ function normalizeCandidateMatches(
     }
   }
   return Array.from(scoresBySlug, ([slug, score]) => ({ slug, score }))
-    .toSorted((left, right) =>
-      right.score - left.score || left.slug.localeCompare(right.slug)
-    );
+    .sort(compareSimilarity);
 }
 
 function rrfContribution(rank: number | null, weight: number): number {
@@ -605,15 +621,6 @@ function assertCosineThreshold(
       `Related-pet ${modality} minimum similarity must be finite and within [-1, 1].`,
     );
   }
-}
-
-function uniqueCandidateSlugs(
-  candidates: readonly RelatedPetCandidate[],
-  sourceSlug: string,
-): string[] {
-  return Array.from(new Set(candidates
-    .map(({ slug }) => slug)
-    .filter((slug) => slug !== sourceSlug && slug.length > 0)));
 }
 
 function normalizedLimit(limit: number | undefined): number {

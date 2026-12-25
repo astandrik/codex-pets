@@ -234,6 +234,7 @@ function annotationVectorFor(
 }
 
 function createHarness(options: {
+  now?: () => Date;
   rebuildProfile?: RelatedPetsRebuildProfile;
   pets?: PublicPet[];
   approvedPets?: PublicPet[];
@@ -642,11 +643,11 @@ function createHarness(options: {
       }
       return "generation-new";
     },
-    now: () => {
+    now: options.now ?? (() => {
       const result = new Date(clock);
       clock += 10;
       return result;
-    },
+    }),
     log: (event) => logs.push(event),
   });
 
@@ -772,6 +773,7 @@ describe("related pets rebuild service", () => {
     await expect(harness.service.prepareGeneration({
       generationId: "generation-prepared",
       pendingPet,
+      deadlineMs: Date.parse("2026-08-03T10:29:00Z"),
       includeVisual: true,
     })).resolves.toMatchObject({
       generationId: "generation-prepared",
@@ -783,6 +785,50 @@ describe("related pets rebuild service", () => {
       "write:peer-a",
       "write:pending",
     ]);
+    expect(harness.state).toBeNull();
+  });
+
+  it.each([0, Number.NaN])("rejects an exhausted or invalid approval deadline before reading inputs (%s)", async deadlineMs => {
+    const harness = createHarness();
+    await expect(harness.service.prepareGeneration({
+      generationId: "late",
+      pendingPet: { ...pet("pending"), status: "approved" },
+      deadlineMs,
+    })).rejects.toMatchObject({ reason: "ranking_timeout" });
+    expect(harness.rankingInputScopes).toEqual([]);
+    expect(harness.vectorRevisionReads).toEqual([]);
+    expect(harness.mutations).toEqual([]);
+  });
+
+  it("yields between source rankings and stops when the approval budget runs out", async () => {
+    const approvedPets = [pet("a"), pet("b"), pet("c")];
+    const pendingPet = { ...pet("pending"), status: "approved" as const };
+    let elapsed = 0;
+    const harness = createHarness({
+      pets: [...approvedPets, pendingPet], approvedPets, now: () => new Date(elapsed),
+    });
+    setImmediate(() => { elapsed = 100; });
+
+    await expect(harness.service.prepareGeneration({
+      generationId: "slow", pendingPet, deadlineMs: 100,
+    })).rejects.toMatchObject({ reason: "ranking_timeout" });
+    expect(harness.vectorRevisionReads).toHaveLength(5);
+    expect(harness.mutations).toEqual([]);
+    expect(harness.state).toBeNull();
+  });
+
+  it("stops writing the inactive generation if a snapshot consumes the remaining budget", async () => {
+    const approvedPets = [pet("a"), pet("b")];
+    const pendingPet = { ...pet("pending"), status: "approved" as const };
+    const harness = createHarness({
+      pets: [...approvedPets, pendingPet], approvedPets,
+      now: () => new Date(harness.snapshots.length ? 100 : 0),
+    });
+
+    await expect(harness.service.prepareGeneration({
+      generationId: "slow", pendingPet, deadlineMs: 100,
+    })).rejects.toMatchObject({ reason: "ranking_timeout" });
+    expect(harness.mutations).toEqual(["write:a"]);
     expect(harness.state).toBeNull();
   });
 
@@ -837,7 +883,7 @@ describe("related pets rebuild service", () => {
       attempts: 1,
       nextAttemptAt: pendingPet.updatedAt,
       leaseOwner: "worker-1",
-      leaseUntil: pendingPet.updatedAt,
+      leaseUntil: "2026-08-03T10:30:00.000Z",
       failureCode: "",
       createdAt: pendingPet.updatedAt,
       updatedAt: pendingPet.updatedAt,
@@ -855,9 +901,10 @@ describe("related pets rebuild service", () => {
       claim: async () => preparation,
       getPet: async () => pendingPet,
       prepareSignals: async () => undefined,
-      buildGeneration: async ({ generationId, pet: approvedPendingPet }) => {
+      buildGeneration: async ({ generationId, pet: approvedPendingPet, deadlineMs }) => {
         const built = await harness.service.prepareGeneration({
           generationId,
+          deadlineMs,
           pendingPet: approvedPendingPet,
           includeVisual: true,
         });
@@ -897,9 +944,10 @@ describe("related pets rebuild service", () => {
       claim: async () => preparation,
       getPet: async () => pendingPet,
       prepareSignals: async () => undefined,
-      buildGeneration: async ({ generationId, pet: approvedPendingPet }) => {
+      buildGeneration: async ({ generationId, pet: approvedPendingPet, deadlineMs }) => {
         const built = await failingHarness.service.prepareGeneration({
           generationId,
+          deadlineMs,
           pendingPet: approvedPendingPet,
           includeVisual: true,
         });
@@ -945,6 +993,7 @@ describe("related pets rebuild service", () => {
     await expect(harness.service.prepareGeneration({
       generationId: "generation-prepared",
       pendingPet,
+      deadlineMs: Date.parse("2026-08-03T10:29:00Z"),
       includeVisual: true,
     })).rejects.toMatchObject({
       name: "RelatedPetsRebuildError",

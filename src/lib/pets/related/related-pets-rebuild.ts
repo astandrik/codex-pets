@@ -2,6 +2,7 @@ import { listPetAnnotationsWithSources, listPetCaptionsWithSources } from "@/lib
 import { selectFreshAnnotationMetadata, selectFreshCaptionMetadata, groupMetadataBySlug, OPENAI_ANNOTATION_REVISION, OPENAI_CAPTION_REVISION } from "@/lib/pets/metadata-sources";
 import { isOpenAIPetsProfile, OPENAI_PETS_REVISIONS } from "@/lib/pets/openai-embedding-profile";
 import { randomUUID } from "node:crypto";
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 
 import { getPetAssetIdFromSpritesheetUrl } from "@/lib/pets/asset-urls";
 import {
@@ -48,8 +49,8 @@ import {
 } from "@/lib/pets/related/related-pets-repository";
 import { RELATED_PETS_SNAPSHOT_DEPTH } from "@/lib/pets/related/related-pets-limits";
 import {
+  createRelatedPetsV24CatalogRanker,
   decodeRelatedPetV24Vector,
-  rankRelatedPetsV24,
   type RelatedPetsV24RankingProfile,
 } from "@/lib/pets/related/related-pets-ranking";
 import { RELATED_PETS_V24_PROFILE } from "@/lib/pets/related/related-pets-profile";
@@ -149,6 +150,7 @@ export type RelatedPetsInvalidationReason = "text_profile_incompatible";
 
 type RelatedPetsRebuildFailureReason =
   | "rebuild_failed"
+  | "ranking_timeout"
   | "ranking_inputs_changed"
   | "storage_unavailable"
   | "text_vectors_incomplete"
@@ -261,6 +263,7 @@ export function createRelatedPetsRebuildService(
   async function prepareGeneration(input: {
     generationId: string;
     pendingPet: PublicPet & { status: "approved" };
+    deadlineMs: number;
     includeVisual?: boolean;
   }): Promise<{
     generationId: string;
@@ -270,11 +273,19 @@ export function createRelatedPetsRebuildService(
     inputScope: RelatedPetsRankingInputScope;
     expectedInputRevision: string;
   }> {
+    function checkDeadline() {
+      if (!Number.isFinite(input.deadlineMs) || dependencies.now().getTime() >= input.deadlineMs) {
+        throw new RelatedPetsRebuildError("ranking_timeout");
+      }
+    }
+
+    checkDeadline();
     const includeVisual = input.includeVisual ?? true;
     const inputScope = createRankingInputScope(includeVisual);
     const expectedInputRevision = await getRankingInputRevision({
       includeVisual,
     });
+    checkDeadline();
     const approvedPets = await dependencies.listApprovedPets();
     if (approvedPets.some(({ slug }) => slug === input.pendingPet.slug)) {
       throw new RelatedPetsRebuildError("rebuild_failed");
@@ -282,9 +293,11 @@ export function createRelatedPetsRebuildService(
     const { rankings, coverage } = await buildRankings(
       includeVisual,
       [...approvedPets, input.pendingPet],
+      checkDeadline,
     );
     const createdAt = dependencies.now().toISOString();
     for (const ranking of rankings) {
+      checkDeadline();
       await dependencies.repository.writeSnapshot({
         generationId: input.generationId,
         sourceSlug: ranking.sourceSlug,
@@ -293,8 +306,10 @@ export function createRelatedPetsRebuildService(
         createdAt,
       });
     }
+    checkDeadline();
     const currentInputRevision = await dependencies.repository
       .getRankingInputRevision(inputScope);
+    checkDeadline();
     if (currentInputRevision !== expectedInputRevision) {
       throw new RelatedPetsRebuildError("ranking_inputs_changed");
     }
@@ -497,10 +512,12 @@ export function createRelatedPetsRebuildService(
   async function buildRankings(
     includeVisual: boolean,
     petsOverride?: readonly PublicPet[],
+    checkDeadline?: () => void,
   ): Promise<{
     rankings: Array<{ sourceSlug: string; relatedSlugs: string[] }>;
     coverage: RelatedPetsRebuildCoverage;
   }> {
+    checkDeadline?.();
     const requestedVisualContext = includeVisual
       ? dependencies.getVisualSourceContext()
       : null;
@@ -542,6 +559,7 @@ export function createRelatedPetsRebuildService(
           ? dependencies.listCaptions(visualContext.captionRevision)
           : Promise.resolve([]),
       ]);
+    checkDeadline?.();
     const prepared = prepareRelatedPetsRankingInputs({
       pets,
       textQueryRows,
@@ -582,21 +600,25 @@ export function createRelatedPetsRebuildService(
     ) {
       throw new RelatedPetsRebuildError("visual_vectors_incomplete");
     }
-    const rankings = prepared.approvedPets.map((source) => ({
-      sourceSlug: source.slug,
-      relatedSlugs: rankRelatedPetsV24({
-        source,
-        candidates: prepared.approvedPets,
-        textQueryVectors: prepared.textQueryVectors,
-        textDocumentVectors: prepared.textDocumentVectors,
-        annotationQueryVectors: prepared.annotationQueryVectors,
-        annotationDocumentVectors: prepared.annotationDocumentVectors,
-        annotations: prepared.annotations,
-        visualVectors: prepared.visualVectors,
-        profile: dependencies.profile,
-        limit: RELATED_PETS_SNAPSHOT_DEPTH,
-      }),
-    }));
+    checkDeadline?.();
+    const rank = createRelatedPetsV24CatalogRanker({
+      candidates: prepared.approvedPets,
+      textQueryVectors: prepared.textQueryVectors,
+      textDocumentVectors: prepared.textDocumentVectors,
+      annotationQueryVectors: prepared.annotationQueryVectors,
+      annotationDocumentVectors: prepared.annotationDocumentVectors,
+      annotations: prepared.annotations,
+      visualVectors: prepared.visualVectors,
+      profile: dependencies.profile,
+      limit: RELATED_PETS_SNAPSHOT_DEPTH,
+    });
+    const rankings = [];
+    for (const source of prepared.approvedPets) {
+      // Give YDB session timers a turn between CPU-bound source rankings.
+      await yieldToEventLoop();
+      checkDeadline?.();
+      rankings.push({ sourceSlug: source.slug, relatedSlugs: rank(source) });
+    }
     const approvedSlugs = new Set(
       prepared.approvedPets.map(({ slug }) => slug),
     );

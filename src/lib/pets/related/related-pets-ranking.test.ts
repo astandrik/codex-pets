@@ -11,6 +11,7 @@ import {
 } from "@/lib/pets/related/related-pets-profile";
 import {
   cosineSimilarityV24,
+  createRelatedPetsV24CatalogRanker,
   decodeRelatedPetV24Vector,
   rankRelatedPetV24VectorMatches,
   rankRelatedPetsV24,
@@ -134,6 +135,10 @@ describe("V24 vector helpers", () => {
 
   it("computes bounded cosine similarity and independent query/document rank", () => {
     expect(cosineSimilarityV24([1, 0], [1, 0])).toBe(1);
+    expect(cosineSimilarityV24([3, -4], [-3, 4])).toBe(-1);
+    expect(cosineSimilarityV24([3, 4], [2, 1])).toBe(10 / Math.sqrt(125));
+    expect(cosineSimilarityV24([1, NaN], [1, 0])).toBeNull();
+    expect(cosineSimilarityV24([1], [1, 0])).toBeNull();
     expect(cosineSimilarityV24([0, 0], [1, 0])).toBeNull();
     expect(rankRelatedPetV24VectorMatches(
       "source",
@@ -144,6 +149,40 @@ describe("V24 vector helpers", () => {
 });
 
 describe("V24 related-pet ranking", () => {
+  it("reuses catalog inputs without changing exact ranks or leaking candidates across sources", () => {
+    const candidates = Array.from({ length: 13 }, (_, i) =>
+      candidate(`pet-${i}`, { tags: [" Pixel ", "pixel", `mood-${i % 3}`] })
+    );
+    const queries = new Map(candidates.map(({ slug }, i) => [slug, [1, i - 4, 2]]));
+    const documents = new Map(candidates.map(({ slug }, i) => [slug, [1, i % 4, -2]]));
+    documents.set("outsider", [1, 2, 3]);
+    const annotations = new Map([
+      ["pet-0", annotation({ franchiseFamilies: ["story"] })],
+      ["pet-1", annotation({ franchises: ["story-2"] })],
+    ]);
+    const input = {
+      candidates, annotations, profile: PROFILE,
+      textQueryVectors: queries, textDocumentVectors: documents,
+      annotationQueryVectors: documents, annotationDocumentVectors: queries,
+      visualVectors: documents,
+    };
+    const rank = createRelatedPetsV24CatalogRanker(input);
+    for (const source of candidates) {
+      const precomputedMatches = {
+        text: rankRelatedPetV24VectorMatches(source.slug, queries, documents),
+        annotation: rankRelatedPetV24VectorMatches(source.slug, documents, queries),
+        visual: rankRelatedPetV24VectorMatches(source.slug, documents),
+      };
+      const expected = rankRelatedPetsV24WithDiagnostics({
+        source, candidates, annotations, profile: PROFILE, precomputedMatches,
+      });
+      expect(rank(source)).toEqual(expected.slugs);
+      expect(expected.slugs).toHaveLength(8);
+      expect(expected.slugs).not.toContain("outsider");
+      expect(expected.slugs).not.toContain(source.slug);
+    }
+  });
+
   it("prioritizes entity, franchise, controlled relation, and semantic tiers", () => {
     const source = candidate("source");
     const candidates = [

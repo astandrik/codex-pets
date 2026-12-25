@@ -23,12 +23,13 @@ export function createRelatedPetFallbackTagSet(
 
 export function countSharedRelatedPetFallbackTags(
   sourceTags: ReadonlySet<string>,
-  candidateTags: readonly string[],
+  candidateTags: ReadonlySet<string>,
 ): number {
-  return normalizeFallbackTags(candidateTags).reduce(
-    (count, tag) => count + (sourceTags.has(tag) ? 1 : 0),
-    0,
-  );
+  let count = 0;
+  for (const tag of candidateTags) {
+    if (sourceTags.has(tag)) count++;
+  }
+  return count;
 }
 
 function normalizeFallbackTags(tags: readonly string[]): string[] {
