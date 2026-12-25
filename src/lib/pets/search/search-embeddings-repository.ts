@@ -93,7 +93,8 @@ WHERE model_revision = $model_revision
   }): Promise<StoredSemanticPetMatch[]> {
     if (!dependencies.isConfigured()) return [];
 
-    const result = await dependencies.execute(
+    const rows = await readSlugPages(
+      dependencies,
       `
 DECLARE $model_revision AS Utf8;
 DECLARE $dimensions AS Uint32;
@@ -105,7 +106,6 @@ SELECT pet_slug,
 FROM ${TABLES.searchEmbeddings}
 WHERE model_revision = $model_revision
   AND dimensions = $dimensions
-ORDER BY score DESC;
       `,
       {
         $model_revision: dependencies.values.utf8(input.modelRevision),
@@ -116,11 +116,12 @@ ORDER BY score DESC;
       },
     );
 
-    return rowsFromResult(result).map((row) => ({
+    // Equal scores keep the stable primary-key order across page boundaries.
+    return rows.map((row) => ({
       slug: textAt(row, 0),
       sourceHash: textAt(row, 1),
       score: floatAt(row, 2),
-    }));
+    })).sort((left, right) => right.score - left.score);
   }
 
   async function getMetadata(
