@@ -101,6 +101,42 @@ describe("HomeHeroPetPicker install command", () => {
     });
   }
 
+  it("keeps the initial pet and catalog position through filter changes until the snapshot changes", async () => {
+    const fetchPage = vi.fn(async () => pageResponse(25));
+    vi.stubGlobal("fetch", fetchPage);
+    vi.spyOn(Math, "random").mockReturnValue(23.5 / (catalog.size - 1));
+    const title = () => container.querySelector(".home-hero-pet__name-link")?.textContent;
+    const render = (sample: HomeHeroPet[], indexes: number[], initialIndex: number, version: string) => {
+      act(() => root.render(
+        <HomeHeroPetPicker
+          key={version}
+          pets={sample}
+          initialIndex={initialIndex}
+          catalog={{ ...catalog, indexes, snapshotVersion: version }}
+        />,
+      ));
+    };
+
+    render(pets, [10, 23], 1, "same");
+    const replacement = { ...pets[1], slug: "new-sample", displayName: "New sample" };
+    render([replacement, pets[0]], [80, 10], 0, "same");
+    expect(title()).toBe("silver-wink");
+    expect(fetchPage).not.toHaveBeenCalled();
+    expect(trackGoal).not.toHaveBeenCalled();
+
+    // Excluding the original index 23 maps slot 23 to index 24 (page 25).
+    const shuffle = [...container.querySelectorAll("button")]
+      .find(button => button.textContent?.includes("I'm feeling lucky"));
+    await act(async () => shuffle!.click());
+    expect(fetchPage).toHaveBeenCalledWith("/api/pets?page=25&pageSize=1", expect.anything());
+    expect(title()).toBe("remote-25");
+    render(pets, [10, 23], 0, "same");
+    expect(title()).toBe("remote-25");
+    render([replacement, pets[0]], [12, 8], 0, "next");
+    expect(title()).toBe("New sample");
+    expect(trackGoal).toHaveBeenCalledTimes(1);
+  });
+
   it("can draw outside the initial sample on every click, excluding the current and recent catalog positions", async () => {
     const fetchPage = vi.fn(async (url: string) => pageResponse(Number(new URL(url, "https://example.test").searchParams.get("page"))));
     vi.stubGlobal("fetch", fetchPage);

@@ -55,8 +55,9 @@ export function HomeHeroPetPicker({
   const router = useRouter();
   const size = catalog?.size ?? pets.length;
   const choices = pets.map((pet, slot) => ({ pet, index: catalog?.indexes[slot] ?? slot }));
-  const [shuffled, setShuffled] = useState<{ pet: HomeHeroPet; index: number } | null>(null);
-  const selected = shuffled ?? choices[normalizeInitialIndex(pets.length, initialIndex)];
+  const [selected, setSelected] = useState(() =>
+    choices[normalizeInitialIndex(pets.length, initialIndex)],
+  );
   const [recentIndexes, setRecentIndexes] = useState<number[]>([]);
   const request = useRef<AbortController | null>(null);
   const [loading, setLoading] = useState(false);
@@ -127,7 +128,7 @@ export function HomeHeroPetPicker({
     }
     if (!next || next.pet.slug === pet.slug) return;
 
-    setShuffled(next);
+    setSelected(next);
     setRecentIndexes([selected.index, ...recentIndexes].slice(0, recentHeroPetLimit(size)));
     trackGoal("home_hero_pet_shuffle", {
       fromSlug: pet.slug,
