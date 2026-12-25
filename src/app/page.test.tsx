@@ -102,6 +102,7 @@ describe("homepage catalog", () => {
       showLandingContent: true,
       totalPets: 30,
       catalogTotalPets: 30,
+      snapshotVersion: catalogMocks.props?.snapshotVersion,
     });
     expect(
       (homePageMocks.props?.pets as Array<{ slug: string }>).map(

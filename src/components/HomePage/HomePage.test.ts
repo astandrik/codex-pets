@@ -172,9 +172,14 @@ describe("HomePage visible content", () => {
   it("sends a bounded sample to the client while keeping the full catalog for recommendations", () => {
     vi.spyOn(Math, "random").mockReturnValue(0.999999);
     const pets = Array.from({ length: 1_026 }, (_, index) => createPet(index + 1));
-    const page = renderHomePage({ pets, totalPets: pets.length, catalogTotalPets: pets.length });
-    const [{ pets: choices, initialIndex }] = vi.mocked(HomeHeroPetPicker).mock.calls[0];
+    const page = renderHomePage({ pets, totalPets: pets.length, catalogTotalPets: 3 });
+    const [{ pets: choices, initialIndex, catalog }] = vi.mocked(HomeHeroPetPicker).mock.calls[0];
 
+    expect(catalog).toEqual({
+      size: pets.length,
+      snapshotVersion: "gallery-snapshot",
+      indexes: choices.map(choice => pets.findIndex(pet => pet.slug === choice.slug)),
+    });
     expect(choices.length).toBe(12);
     expect(new Set(choices.map(pet => pet.slug)).size).toBe(12);
     expect(choices[initialIndex].slug).toBe("pet-1026");
@@ -192,6 +197,7 @@ describe("HomePage visible content", () => {
     renderHomePage({ pets });
     const calls = vi.mocked(HomeHeroPetPicker).mock.calls;
     expect(calls[0][0].pets.map(pet => pet.slug)).toEqual(slugs.slice(0, 5));
+    expect(calls[0][0].catalog).toBeUndefined();
     const sample = calls[1][0].pets.map(pet => pet.slug);
     expect(sample.length).toBe(12);
     expect(new Set(sample).size).toBe(12);
@@ -209,6 +215,7 @@ function renderHomePage(
       pets: [],
       totalPets: 0,
       catalogTotalPets: 0,
+      snapshotVersion: "gallery-snapshot",
       showLandingContent: true,
       catalog: "catalog-slot",
       ...overrides,

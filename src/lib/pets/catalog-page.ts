@@ -1,7 +1,7 @@
 import { buildPetsPayload } from "@/lib/pets/api-payloads";
 import { PET_CATALOG_RANKING_HEADER, PET_CATALOG_SNAPSHOT_HEADER } from "@/lib/pets/catalog-snapshot";
 import { getApprovedPetsCatalogSnapshot } from "@/lib/pets/catalog-snapshot-server";
-import type { GalleryFilters } from "@/lib/pets/gallery-filters";
+import { hasGalleryFilters, type GalleryFilters } from "@/lib/pets/gallery-filters";
 import { createPetsPaginationMetadata, MAX_PETS_API_PAGE_SIZE, type PetsApiPagination } from "@/lib/pets/pagination";
 import { withPetMetrics } from "@/lib/pets/repository";
 import { searchApprovedPets } from "@/lib/pets/search/search-runtime";
@@ -40,6 +40,18 @@ export async function readPetsCatalogPage(input: {
       message: "The pet catalog changed while loading the next page.",
       hint: "Refresh the catalog before continuing pagination.",
       headers: { [PET_CATALOG_SNAPSHOT_HEADER]: snapshot.version },
+    };
+  }
+
+  // The unfiltered gallery and lucky picker address positions in this exact snapshot.
+  if (snapshot && !hasGalleryFilters(filters)) {
+    const { offset, pageSize } = effectivePagination;
+    return {
+      ok: true,
+      payload: buildPetsPayload(
+        snapshot.pets.slice(offset, offset + pageSize),
+        createPetsPaginationMetadata(effectivePagination, snapshot.pets.length),
+      ),
     };
   }
 

@@ -11,19 +11,14 @@ import {
 } from "react";
 
 import { PetCard } from "@/components/PetCard/PetCard";
-import { withBasePath } from "@/lib/base-path";
-import { isPublicPetPayload, type PublicPetPayload } from "@/lib/pets/api-payloads";
-import {
-  PET_CATALOG_RANKING_HEADER,
-  PET_CATALOG_SNAPSHOT_HEADER,
-} from "@/lib/pets/catalog-snapshot";
+import type { PublicPetPayload } from "@/lib/pets/api-payloads";
+import { fetchPetsPage } from "@/lib/pets/catalog-page-client";
 import {
   buildGalleryHref,
   hasGalleryFilters,
   serializeGalleryFilters,
   type GalleryFilters,
 } from "@/lib/pets/gallery-filters";
-import type { PetsPaginationMetadata } from "@/lib/pets/pagination";
 import "./PetCatalog.scss";
 
 export type PaginationItem =
@@ -45,12 +40,6 @@ type PetCatalogProps = {
 type LoadedPage = {
   page: number;
   pets: PublicPetPayload[];
-};
-
-type PetsPageResponse = {
-  total: number;
-  pets: PublicPetPayload[];
-  pagination: PetsPaginationMetadata;
 };
 
 export function getPaginationItems(
@@ -157,29 +146,18 @@ function PetCatalogState({
     setError(null);
 
     try {
-      const response = await fetch(
-        buildPetsPageApiHref(filters, nextPage, pageSize),
-        {
-          headers: {
-            Accept: "application/json",
-            [PET_CATALOG_SNAPSHOT_HEADER]: snapshotVersion,
-            [PET_CATALOG_RANKING_HEADER]: rankingVersion,
-          },
-          signal: controller.signal,
-        },
-      );
-      if (response.status === 409) {
+      const payload = await fetchPetsPage({
+        filters,
+        page: nextPage,
+        pageSize,
+        snapshotVersion,
+        rankingVersion,
+        signal: controller.signal,
+      });
+      if (!payload) {
         setAnnouncement("The catalog changed. Refreshing the current page.");
         router.refresh();
         return;
-      }
-      if (!response.ok) {
-        throw new Error(`Pet catalog request failed with ${response.status}.`);
-      }
-
-      const payload: unknown = await response.json();
-      if (!isPetsPageResponse(payload, nextPage)) {
-        throw new Error("Pet catalog returned an invalid page.");
       }
 
       const knownSlugs = new Set(
@@ -451,38 +429,5 @@ function isAbortError(error: unknown): boolean {
     error !== null &&
     "name" in error &&
     error.name === "AbortError"
-  );
-}
-
-function buildPetsPageApiHref(
-  filters: GalleryFilters,
-  page: number,
-  pageSize: number,
-): string {
-  const params = new URLSearchParams(serializeGalleryFilters(filters));
-  params.set("page", String(page));
-  params.set("pageSize", String(pageSize));
-  return withBasePath(`/api/pets?${params.toString()}`);
-}
-
-function isPetsPageResponse(
-  value: unknown,
-  expectedPage: number,
-): value is PetsPageResponse {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const response = value as Record<string, unknown>;
-  if (!response.pagination || typeof response.pagination !== "object" || Array.isArray(response.pagination)) {
-    return false;
-  }
-  const pagination = response.pagination as Record<string, unknown>;
-  return (
-    Number.isInteger(response.total) &&
-    Array.isArray(response.pets) &&
-    response.pets.every(isPublicPetPayload) &&
-    pagination.page === expectedPage &&
-    Number.isInteger(pagination.pageSize) &&
-    Number.isInteger(pagination.totalItems) &&
-    Number.isInteger(pagination.totalPages) &&
-    typeof pagination.hasNextPage === "boolean"
   );
 }

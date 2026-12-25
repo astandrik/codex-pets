@@ -3,21 +3,21 @@ type PickRandomHeroPetIndexOptions = {
   random?: () => number;
 };
 
-export function sampleHeroPets<T>(
-  pets: readonly T[],
+export function sampleHeroPetIndexes(
+  length: number,
   limit: number,
   random: () => number = Math.random,
-): readonly T[] {
-  if (!Number.isInteger(limit) || limit <= 0) return [];
-  if (pets.length <= limit) return pets;
+): number[] {
+  if (!Number.isInteger(length) || length <= 0 || !Number.isInteger(limit) || limit <= 0) return [];
+  if (length <= limit) return Array.from({ length }, (_, index) => index);
 
   // Floyd's algorithm samples without replacement using only one draw per slot.
   const indexes = new Set<number>();
-  for (let i = pets.length - limit; i < pets.length; i++) {
+  for (let i = length - limit; i < length; i++) {
     const index = randomInt(i + 1, random);
     indexes.add(indexes.has(index) ? i : index);
   }
-  return Array.from(indexes, index => pets[index]);
+  return [...indexes];
 }
 
 export function pickRandomHeroPetIndex(
@@ -42,13 +42,22 @@ export function pickRandomHeroPetIndex(
       ? currentIndex
       : null;
 
-  const candidates = collectCandidateIndexes(length, current, excludedIndexes);
-  if (candidates.length > 0) {
-    return candidates[randomInt(candidates.length, random)];
+  const excluded = new Set(excludedIndexes.filter(index =>
+    Number.isInteger(index) && index >= 0 && index < length
+  ));
+  if (current !== null) excluded.add(current);
+  if (excluded.size === length) {
+    excluded.clear();
+    if (current !== null) excluded.add(current);
   }
 
-  const fallbackCandidates = collectCandidateIndexes(length, current, []);
-  return fallbackCandidates[randomInt(fallbackCandidates.length, random)] ?? null;
+  // Draw a slot among eligible pets, then skip the few excluded positions.
+  let index = randomInt(length - excluded.size, random);
+  for (const blocked of [...excluded].sort((a, b) => a - b)) {
+    if (blocked > index) break;
+    index++;
+  }
+  return index;
 }
 
 function normalizeOptions(
@@ -65,32 +74,6 @@ function normalizeOptions(
     excludedIndexes: options.excludedIndexes ?? [],
     random: options.random ?? Math.random,
   };
-}
-
-function collectCandidateIndexes(
-  length: number,
-  currentIndex: number | null,
-  excludedIndexes: readonly number[],
-): number[] {
-  const excluded = new Set<number>();
-  if (currentIndex !== null) {
-    excluded.add(currentIndex);
-  }
-
-  for (const index of excludedIndexes) {
-    if (Number.isInteger(index) && index >= 0 && index < length) {
-      excluded.add(index);
-    }
-  }
-
-  const candidates: number[] = [];
-  for (let index = 0; index < length; index += 1) {
-    if (!excluded.has(index)) {
-      candidates.push(index);
-    }
-  }
-
-  return candidates;
 }
 
 function randomInt(limit: number, random: () => number): number {

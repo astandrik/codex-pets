@@ -257,6 +257,60 @@ describe("GET /api/pets", () => {
     expect(explicit.pets[0].slug).toBe("pet-48");
   });
 
+  it.each(["JSON", "TOON"] as const)("reads a lucky pick from the full snapshot without running a search (%s)", async format => {
+    const { createApprovedPetsCatalogSnapshot } = await import("@/lib/pets/catalog-snapshot-server");
+    const pets = Array.from({ length: 2_105 }, (_, index) => ({
+      ...approvedPet, id: `id-${index}`, slug: `pet-${index}`, downloadCount: index,
+    }));
+    const snapshot = createApprovedPetsCatalogSnapshot(pets);
+    repositoryMocks.listApprovedPetsForSearch.mockResolvedValueOnce(pets);
+    searchMocks.searchApprovedPets.mockImplementation(createPetSearchService({
+      listApprovedPets: async () => pets,
+      mode: "lexical",
+      semanticSearch: async () => { throw new Error("Unexpected semantic request"); },
+    }));
+    const { GET } = format === "JSON"
+      ? await import("@/app/api/pets/route")
+      : await import("@/app/api/pets.toon/route");
+    const path = format === "JSON" ? "pets" : "pets.toon";
+    const response = await GET(new Request(`https://pets.example/api/${path}?page=2105&pageSize=1`, {
+      headers: { "X-Codex-Pets-Catalog-Snapshot": snapshot.version },
+    }));
+    expect(response.status).toBe(200);
+    expect(searchMocks.searchApprovedPets).toHaveBeenCalledTimes(0);
+    const body = format === "JSON" ? await response.json() : decode(await response.text());
+    expect(body).toMatchObject({
+      total: 1,
+      pets: [{ slug: "pet-2104", status: "approved", downloadCount: 2_104 }],
+      pagination: { page: 2_105, pageSize: 1, totalItems: 2_105, hasNextPage: false },
+    });
+    expect(JSON.stringify(body)).not.toContain(approvedPet.contactEmail);
+    expect(repositoryMocks.withPetMetrics).not.toHaveBeenCalled();
+  });
+
+  it.each(["tags=space", "kind=creature"])("filters the snapshot before slicing a page with %s", async filter => {
+    const { createApprovedPetsCatalogSnapshot } = await import("@/lib/pets/catalog-snapshot-server");
+    const pets = [
+      { ...approvedPet, slug: "first", tags: [], kind: "object" as const },
+      approvedPet,
+    ];
+    const snapshot = createApprovedPetsCatalogSnapshot(pets);
+    repositoryMocks.listApprovedPetsForSearch.mockResolvedValueOnce(pets);
+    searchMocks.searchApprovedPets.mockImplementation(createPetSearchService({
+      listApprovedPets: async () => { throw new Error("Unexpected catalog read"); },
+      mode: "lexical",
+      semanticSearch: async () => { throw new Error("Unexpected semantic request"); },
+    }));
+    const { GET } = await import("@/app/api/pets/route");
+    const response = await GET(new Request(`https://pets.example/api/pets?page=1&pageSize=1&${filter}`, {
+      headers: { "X-Codex-Pets-Catalog-Snapshot": snapshot.version },
+    }));
+    expect(await response.json()).toMatchObject({
+      pets: [{ slug: approvedPet.slug }], pagination: { totalItems: 1 },
+    });
+    expect(repositoryMocks.withPetMetrics).not.toHaveBeenCalled();
+  });
+
   it.each(["JSON", "TOON"] as const)("rejects a continuation request from a different catalog snapshot (%s)", async (format) => {
     const { GET } = format === "JSON"
       ? await import("@/app/api/pets/route")

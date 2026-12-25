@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { pickRandomHeroPetIndex } from "@/components/HomePage/home-hero-random";
+import { pickRandomHeroPetIndex, sampleHeroPetIndexes } from "@/components/HomePage/home-hero-random";
+
+it("keeps the original catalog positions of a bounded sample without replacement", () => {
+  expect(sampleHeroPetIndexes(5, 12)).toEqual([0, 1, 2, 3, 4]);
+  expect(sampleHeroPetIndexes(2_105, 3, () => 0)).toEqual([0, 2_103, 2_104]);
+  expect(sampleHeroPetIndexes(2_105, 3, () => 1)).toEqual([2_102, 2_103, 2_104]);
+});
 
 describe("pickRandomHeroPetIndex", () => {
   it("returns null when there are no pets", () => {
@@ -61,5 +67,15 @@ describe("pickRandomHeroPetIndex", () => {
         random: () => 0,
       }),
     ).toBe(1);
+  });
+
+  it("maps every allowed slot exactly once even with repeated, unordered exclusions", () => {
+    const draws = Array.from({ length: 5 }, (_, i) =>
+      pickRandomHeroPetIndex(9, 1, {
+        excludedIndexes: [7, 0, 3, 3, 1],
+        random: () => (i + 0.5) / 5,
+      }),
+    );
+    expect(draws).toEqual([2, 4, 5, 6, 8]);
   });
 });

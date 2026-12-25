@@ -29,7 +29,7 @@ import {
   type HomeHeroPet,
 } from "@/components/HomePage/HomeHeroPetPicker";
 import { withBasePath } from "@/lib/base-path";
-import { pickRandomHeroPetIndex, sampleHeroPets } from "@/components/HomePage/home-hero-random";
+import { pickRandomHeroPetIndex, sampleHeroPetIndexes } from "@/components/HomePage/home-hero-random";
 import {
   buildHomeRecommendationEntryPoints,
   HOME_FEATURED_PET_LIMIT,
@@ -38,6 +38,7 @@ import type { PublicPetSummary } from "@/lib/pets/types";
 
 type HomePageProps = {
   pets: PublicPetSummary[];
+  snapshotVersion: string;
   totalPets: number;
   catalogTotalPets: number;
   showLandingContent: boolean;
@@ -46,14 +47,16 @@ type HomePageProps = {
 
 export function HomePage({
   pets,
+  snapshotVersion,
   totalPets,
   catalogTotalPets,
   showLandingContent,
   catalog,
 }: HomePageProps) {
-  const heroPets = showLandingContent
-    ? sampleHeroPets(pets, HOME_FEATURED_PET_LIMIT).map(toHomeHeroPet)
+  const heroIndexes = showLandingContent
+    ? sampleHeroPetIndexes(pets.length, HOME_FEATURED_PET_LIMIT)
     : [];
+  const heroPets = heroIndexes.map(index => toHomeHeroPet(pets[index]));
   const initialHeroPetIndex = pickRandomHeroPetIndex(heroPets.length) ?? 0;
   const recommendationEntryPoints = showLandingContent
     ? buildHomeRecommendationEntryPoints(pets)
@@ -176,8 +179,12 @@ export function HomePage({
               </Flex>
               <div className="home-hero__visual">
                 <HomeHeroPetPicker
+                  key={snapshotVersion}
                   pets={heroPets}
                   initialIndex={initialHeroPetIndex}
+                  catalog={pets.length > heroPets.length
+                    ? { size: pets.length, snapshotVersion, indexes: heroIndexes }
+                    : undefined}
                 />
               </div>
             </Flex>
