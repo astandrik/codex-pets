@@ -17,7 +17,7 @@ const preparation: ApprovalPreparation = {
   attempts: 1,
   nextAttemptAt: now.toISOString(),
   leaseOwner: "worker-1",
-  leaseUntil: new Date(now.getTime() + 60_000).toISOString(),
+  leaseUntil: new Date(now.getTime() + 30 * 60_000).toISOString(),
   failureCode: "",
   createdAt: now.toISOString(),
   updatedAt: now.toISOString(),
@@ -105,7 +105,8 @@ describe("related pet approval worker", () => {
 
   it("uses a thirty minute lease", async () => {
     const claim = vi.fn(async () => preparation);
-    const worker = createRelatedPetApprovalWorker(dependencies({ claim }));
+    const buildGeneration = vi.fn(async () => generation);
+    const worker = createRelatedPetApprovalWorker(dependencies({ claim, buildGeneration }));
 
     await worker.runOnce("worker-1");
 
@@ -114,6 +115,40 @@ describe("related pet approval worker", () => {
       now: now.toISOString(),
       leaseUntil: new Date(now.getTime() + 30 * 60_000).toISOString(),
     });
+    expect(buildGeneration).toHaveBeenCalledWith(expect.objectContaining({
+      deadlineMs: now.getTime() + 29 * 60_000,
+    }));
+  });
+
+  it.each(["claim", "signals", "ranking"] as const)("retries after exhausting the budget during %s", async phase => {
+    let clock = now;
+    const expire = () => { clock = new Date(Date.parse(preparation.leaseUntil) - 60_000); };
+    const prepareSignals = vi.fn(async () => { if (phase === "signals") expire(); });
+    const buildGeneration = vi.fn(async () => {
+      expire();
+      return generation;
+    });
+    const finalize = vi.fn();
+    const markFailure = vi.fn(async () => ({ ...preparation, status: "retry" as const }));
+    const worker = createRelatedPetApprovalWorker(dependencies({
+      now: () => clock,
+      claim: async () => {
+        if (phase === "claim") expire();
+        return preparation;
+      },
+      prepareSignals,
+      buildGeneration,
+      finalize,
+      markFailure,
+    }));
+
+    await expect(worker.runOnce("worker-1")).resolves.toBe("retry");
+    expect(prepareSignals).toHaveBeenCalledTimes(phase === "claim" ? 0 : 1);
+    expect(buildGeneration).toHaveBeenCalledTimes(phase === "ranking" ? 1 : 0);
+    expect(finalize).not.toHaveBeenCalled();
+    expect(markFailure).toHaveBeenCalledWith(expect.objectContaining({
+      failureCode: "ranking_timeout", retryable: true,
+    }));
   });
 
   it("leaves claim failures to the outer worker loop", async () => {

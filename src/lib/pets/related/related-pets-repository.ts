@@ -4,6 +4,7 @@ import {
 } from "@/lib/pets/metadata-input-revisions";
 
 import { RELATED_PETS_SNAPSHOT_DEPTH } from "@/lib/pets/related/related-pets-limits";
+import { readSlugPages } from "@/lib/pets/read-slug-pages";
 import { isYdbConfigured, TypedValues, withSession } from "@/lib/ydb/client";
 import { rowsFromResult, textAt, uintAt } from "@/lib/ydb/result";
 import { TABLES } from "@/lib/ydb/schema";
@@ -214,7 +215,8 @@ LIMIT 1;
     execute: Execute,
     annotationRevision: string,
   ): Promise<MetadataInputRevision> {
-    const result = await execute(
+    const rows = await readSlugPages(
+      { execute, values: dependencies.values },
       `
 DECLARE $annotation_revision AS Utf8;
 
@@ -223,13 +225,12 @@ SELECT pet_slug,
        updated_at
 FROM ${TABLES.relatedAnnotations}
 WHERE annotation_revision = $annotation_revision
-ORDER BY pet_slug;
       `,
       { $annotation_revision: dependencies.values.utf8(annotationRevision) },
     );
     return [
       annotationRevision,
-      rowsFromResult(result).map((row) => {
+      rows.map((row) => {
         const slug = textAt(row, 0);
         const sourceHash = textAt(row, 1);
         const updatedAt = textAt(row, 2);
@@ -244,7 +245,8 @@ ORDER BY pet_slug;
   async function getCatalogRevisionRowsWithExecute(
     execute: Execute,
   ): Promise<CatalogInputRevision> {
-    const result = await execute(
+    const rows = await readSlugPages(
+      { execute, values: dependencies.values },
       `
 DECLARE $status AS Utf8;
 
@@ -252,18 +254,18 @@ SELECT slug,
        updated_at
 FROM ${TABLES.pets}
 WHERE status = $status
-ORDER BY slug;
       `,
       { $status: dependencies.values.utf8("approved") },
+      { column: "slug" },
     );
-    return rowsFromResult(result).map((row) => {
-        const slug = textAt(row, 0);
-        const updatedAt = textAt(row, 1);
-        if (!slug || !updatedAt) {
-          throw new Error("Invalid related pets catalog revision row.");
-        }
-        return [slug, updatedAt];
-      });
+    return rows.map((row) => {
+      const slug = textAt(row, 0);
+      const updatedAt = textAt(row, 1);
+      if (!slug || !updatedAt) {
+        throw new Error("Invalid related pets catalog revision row.");
+      }
+      return [slug, updatedAt];
+    });
   }
 
   async function getEmbeddingRevisionRowsWithExecute(
@@ -275,7 +277,8 @@ ORDER BY slug;
       [string, Array<[string, string, number, string]>]
     > = [];
     for (const modelRevision of revisions) {
-      const result = await execute(
+      const rows = await readSlugPages(
+        { execute, values: dependencies.values },
         `
 DECLARE $model_revision AS Utf8;
 
@@ -285,13 +288,12 @@ SELECT pet_slug,
        updated_at
 FROM ${TABLES.searchEmbeddings}
 WHERE model_revision = $model_revision
-ORDER BY pet_slug;
         `,
         { $model_revision: dependencies.values.utf8(modelRevision) },
       );
       revisionRows.push([
         modelRevision,
-        rowsFromResult(result).map((row) => {
+        rows.map((row) => {
           const slug = textAt(row, 0);
           const sourceHash = textAt(row, 1);
           const dimensions = uintAt(row, 2);
@@ -310,7 +312,8 @@ ORDER BY pet_slug;
     execute: Execute,
     captionRevision: string,
   ): Promise<MetadataInputRevision> {
-    const result = await execute(
+    const rows = await readSlugPages(
+      { execute, values: dependencies.values },
       `
 DECLARE $caption_revision AS Utf8;
 
@@ -319,13 +322,12 @@ SELECT pet_slug,
        updated_at
 FROM ${TABLES.searchCaptions}
 WHERE caption_revision = $caption_revision
-ORDER BY pet_slug;
       `,
       { $caption_revision: dependencies.values.utf8(captionRevision) },
     );
     return [
       captionRevision,
-      rowsFromResult(result).map((row) => {
+      rows.map((row) => {
         const slug = textAt(row, 0);
         const sourceHash = textAt(row, 1);
         const updatedAt = textAt(row, 2);
@@ -372,7 +374,8 @@ LIMIT 1;
     generationId: string,
   ): Promise<RelatedPetsSnapshot[]> {
     if (!dependencies.isConfigured()) return [];
-    const result = await dependencies.execute(
+    const rows = await readSlugPages(
+      dependencies,
       `
 DECLARE $generation_id AS Utf8;
 
@@ -383,11 +386,11 @@ SELECT generation_id,
        created_at
 FROM ${TABLES.relatedSnapshots}
 WHERE generation_id = $generation_id
-ORDER BY source_slug;
       `,
       { $generation_id: dependencies.values.utf8(generationId) },
+      { column: "source_slug", index: 1 },
     );
-    return rowsFromResult(result).map(snapshotFromRow);
+    return rows.map(snapshotFromRow);
   }
 
   async function requestBuild(input: {

@@ -1,5 +1,5 @@
 import { decode } from "@toon-format/toon";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPetSearchService } from "@/lib/pets/search/search-service";
 
 const searchMocks = vi.hoisted(() => ({
@@ -7,6 +7,7 @@ const searchMocks = vi.hoisted(() => ({
 }));
 const repositoryMocks = vi.hoisted(() => ({
   listApprovedPetsForSearch: vi.fn(),
+  withPetMetrics: vi.fn(),
 }));
 
 vi.mock("@/lib/pets/search/search-runtime", () => ({
@@ -14,9 +15,7 @@ vi.mock("@/lib/pets/search/search-runtime", () => ({
 }));
 vi.mock("@/lib/pets/repository", () => ({
   listApprovedPetsForSearch: repositoryMocks.listApprovedPetsForSearch,
-}));
-vi.mock("next/cache", () => ({
-  unstable_cache: (callback: unknown) => callback,
+  withPetMetrics: repositoryMocks.withPetMetrics,
 }));
 
 const approvedPet = {
@@ -83,8 +82,99 @@ describe("GET /api/pets", () => {
     vi.clearAllMocks();
     vi.resetModules();
     vi.unstubAllEnvs();
+    vi.stubGlobal(Symbol.for("codex-pets.approved-catalog"), undefined);
     repositoryMocks.listApprovedPetsForSearch.mockResolvedValue([approvedPet]);
+    repositoryMocks.withPetMetrics.mockImplementation(async pets => pets);
     searchMocks.searchApprovedPets.mockResolvedValue({ pets: [], total: 0 });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("refreshes JSON and TOON together when the approved snapshot grows past the Next.js cache limit", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const { getApprovedPetsCatalogSnapshot } = await import("@/lib/pets/catalog-snapshot-server");
+    const catalog = Array.from({ length: 2_706 }, (_, i) => ({
+      ...approvedPet, id: `id-${i + 1}`, slug: `pet-${i + 1}`, description: "x".repeat(220),
+    }));
+    repositoryMocks.listApprovedPetsForSearch.mockResolvedValueOnce(catalog.slice(0, 2_106));
+    const initial = await getApprovedPetsCatalogSnapshot();
+    // Next.js stores the JSON body inside a second serialized cache entry.
+    const storedSize = (value: unknown) => JSON.stringify({ body: JSON.stringify(value) }).length;
+    expect(storedSize(initial)).toBeLessThan(2 * 1024 * 1024);
+    expect(storedSize({ pets: catalog })).toBeGreaterThan(2 * 1024 * 1024);
+    repositoryMocks.listApprovedPetsForSearch.mockResolvedValue(catalog);
+    const { GET } = await import("@/app/api/pets/route");
+    const { GET: getToon } = await import("@/app/api/pets.toon/route");
+    const header = "X-Codex-Pets-Catalog-Snapshot";
+    const request = (version: string, suffix = "") => new Request(
+      `https://pets.example/api/pets${suffix}?page=2706&pageSize=1`,
+      { headers: { [header]: version } },
+    );
+
+    vi.advanceTimersByTime(59_999);
+    expect(await (await GET(request(initial.version))).json()).toMatchObject({
+      pets: [], pagination: { totalItems: 2_106 },
+    });
+    vi.advanceTimersByTime(1);
+    const stale = await GET(request(initial.version));
+    expect(stale.status).toBe(409);
+    const version = stale.headers.get(header);
+    expect.assert(version);
+    expect(version).not.toBe(initial.version);
+    const json = await (await GET(request(version))).json();
+    const toon = decode(await (await getToon(request(version, ".toon"))).text());
+    expect(json).toMatchObject({ pets: [{ slug: "pet-2706" }], pagination: { totalItems: 2_706 } });
+    expect(toon).toEqual(json);
+    expect(json.pets[0]).not.toHaveProperty("contactEmail");
+    expect(repositoryMocks.listApprovedPetsForSearch).toHaveBeenCalledTimes(2);
+    expect(repositoryMocks.withPetMetrics).not.toHaveBeenCalled();
+  });
+
+  it("refreshes counters without changing the catalog version or mutating the previous snapshot", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const { getApprovedPetsCatalogSnapshot } = await import("@/lib/pets/catalog-snapshot-server");
+    const original = await getApprovedPetsCatalogSnapshot();
+    repositoryMocks.listApprovedPetsForSearch.mockResolvedValueOnce([{ ...approvedPet, downloadCount: 42 }]);
+    vi.advanceTimersByTime(60_000);
+    const { GET } = await import("@/app/api/pets/route");
+    const response = await GET(new Request("https://pets.example/api/pets?page=1", {
+      headers: { "X-Codex-Pets-Catalog-Snapshot": original.version },
+    }));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ pets: [{ downloadCount: 42 }] });
+    expect(original.pets[0].downloadCount).toBe(0);
+    expect(repositoryMocks.listApprovedPetsForSearch).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects a stale snapshot after an owner edit with the same catalog size", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const { getApprovedPetsCatalogSnapshot } = await import("@/lib/pets/catalog-snapshot-server");
+    const original = await getApprovedPetsCatalogSnapshot();
+    repositoryMocks.listApprovedPetsForSearch.mockResolvedValueOnce([{ ...approvedPet, ownerName: "Updated" }]);
+    vi.advanceTimersByTime(60_000);
+    const updated = await getApprovedPetsCatalogSnapshot();
+    expect(updated.version).not.toBe(original.version);
+    expect(updated.pets[0].ownerName).toBe("Updated");
+
+    const { GET } = await import("@/app/api/pets/route");
+    const response = await GET(new Request("https://pets.example/api/pets?page=1", {
+      headers: { "X-Codex-Pets-Catalog-Snapshot": original.version },
+    }));
+    expect(response.status).toBe(409);
+    expect(response.headers.get("X-Codex-Pets-Catalog-Snapshot")).toBe(updated.version);
+    expect(repositoryMocks.listApprovedPetsForSearch).toHaveBeenCalledTimes(2);
+  });
+
+  it("adds counters to the selected results before serializing public fields", async () => {
+    searchMocks.searchApprovedPets.mockResolvedValueOnce({ pets: [approvedPet], total: 1 });
+    repositoryMocks.withPetMetrics.mockResolvedValueOnce([{ ...approvedPet, downloadCount: 38 }]);
+    const { GET } = await import("@/app/api/pets/route");
+    const body = await (await GET(new Request("https://pets.example/api/pets"))).json();
+    expect(body.pets[0].downloadCount).toBe(38);
+    expect(body.pets[0]).not.toHaveProperty("contactEmail");
   });
 
   it("returns approved pets as JSON and advertises the TOON alternate", async () => {
@@ -245,6 +335,60 @@ describe("GET /api/pets", () => {
     expect(explicit.pets[0].slug).toBe("pet-48");
   });
 
+  it.each(["JSON", "TOON"] as const)("reads a lucky pick from the full snapshot without running a search (%s)", async format => {
+    const { createApprovedPetsCatalogSnapshot } = await import("@/lib/pets/catalog-snapshot-server");
+    const pets = Array.from({ length: 2_105 }, (_, index) => ({
+      ...approvedPet, id: `id-${index}`, slug: `pet-${index}`, downloadCount: index,
+    }));
+    const snapshot = createApprovedPetsCatalogSnapshot(pets);
+    repositoryMocks.listApprovedPetsForSearch.mockResolvedValueOnce(pets);
+    searchMocks.searchApprovedPets.mockImplementation(createPetSearchService({
+      listApprovedPets: async () => pets,
+      mode: "lexical",
+      semanticSearch: async () => { throw new Error("Unexpected semantic request"); },
+    }));
+    const { GET } = format === "JSON"
+      ? await import("@/app/api/pets/route")
+      : await import("@/app/api/pets.toon/route");
+    const path = format === "JSON" ? "pets" : "pets.toon";
+    const response = await GET(new Request(`https://pets.example/api/${path}?page=2105&pageSize=1`, {
+      headers: { "X-Codex-Pets-Catalog-Snapshot": snapshot.version },
+    }));
+    expect(response.status).toBe(200);
+    expect(searchMocks.searchApprovedPets).toHaveBeenCalledTimes(0);
+    const body = format === "JSON" ? await response.json() : decode(await response.text());
+    expect(body).toMatchObject({
+      total: 1,
+      pets: [{ slug: "pet-2104", status: "approved", downloadCount: 2_104 }],
+      pagination: { page: 2_105, pageSize: 1, totalItems: 2_105, hasNextPage: false },
+    });
+    expect(JSON.stringify(body)).not.toContain(approvedPet.contactEmail);
+    expect(repositoryMocks.withPetMetrics).not.toHaveBeenCalled();
+  });
+
+  it.each(["tags=space", "kind=creature"])("filters the snapshot before slicing a page with %s", async filter => {
+    const { createApprovedPetsCatalogSnapshot } = await import("@/lib/pets/catalog-snapshot-server");
+    const pets = [
+      { ...approvedPet, slug: "first", tags: [], kind: "object" as const },
+      approvedPet,
+    ];
+    const snapshot = createApprovedPetsCatalogSnapshot(pets);
+    repositoryMocks.listApprovedPetsForSearch.mockResolvedValueOnce(pets);
+    searchMocks.searchApprovedPets.mockImplementation(createPetSearchService({
+      listApprovedPets: async () => { throw new Error("Unexpected catalog read"); },
+      mode: "lexical",
+      semanticSearch: async () => { throw new Error("Unexpected semantic request"); },
+    }));
+    const { GET } = await import("@/app/api/pets/route");
+    const response = await GET(new Request(`https://pets.example/api/pets?page=1&pageSize=1&${filter}`, {
+      headers: { "X-Codex-Pets-Catalog-Snapshot": snapshot.version },
+    }));
+    expect(await response.json()).toMatchObject({
+      pets: [{ slug: approvedPet.slug }], pagination: { totalItems: 1 },
+    });
+    expect(repositoryMocks.withPetMetrics).not.toHaveBeenCalled();
+  });
+
   it.each(["JSON", "TOON"] as const)("rejects a continuation request from a different catalog snapshot (%s)", async (format) => {
     const { GET } = format === "JSON"
       ? await import("@/app/api/pets/route")
@@ -312,9 +456,10 @@ describe("GET /api/pets", () => {
 
   it.each(["JSON", "TOON"] as const)("continues a matching catalog and ranking (%s)", async (format) => {
     const { createApprovedPetsCatalogSnapshot } = await import("@/lib/pets/catalog-snapshot-server");
-    const snapshot = createApprovedPetsCatalogSnapshot([approvedPet]);
+    const snapshot = createApprovedPetsCatalogSnapshot([{ ...approvedPet, downloadCount: 42 }]);
+    repositoryMocks.listApprovedPetsForSearch.mockResolvedValueOnce(snapshot.pets);
     searchMocks.searchApprovedPets.mockResolvedValueOnce({
-      pets: [approvedPet], total: 25, rankingVersion: "stable-ranking",
+      pets: snapshot.pets, total: 25, rankingVersion: "stable-ranking",
     });
     const { GET } = format === "JSON"
       ? await import("@/app/api/pets/route")
@@ -327,7 +472,8 @@ describe("GET /api/pets", () => {
     }));
     expect(response.status).toBe(200);
     const body = format === "TOON" ? decode(await response.text()) : await response.json();
-    expect(body).toMatchObject({ pets: [{ slug: approvedPet.slug }], pagination: { page: 2 } });
+    expect(body).toMatchObject({ pets: [{ slug: approvedPet.slug, downloadCount: 42 }], pagination: { page: 2 } });
+    expect(repositoryMocks.withPetMetrics).not.toHaveBeenCalled();
     expect(searchMocks.searchApprovedPets).toHaveBeenCalledWith(
       { q: "space", kind: "all", tags: [], offset: 24, limit: 24 },
       { catalog: snapshot.pets },

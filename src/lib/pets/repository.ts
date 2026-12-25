@@ -1,5 +1,8 @@
+import type { Session } from "ydb-sdk";
+
 import { withSerializableTransaction } from "@/lib/ydb/transaction";
 import { findAvailablePublicPetSlug } from "@/lib/pets/public-slug-allocation";
+import { readSlugPages } from "@/lib/pets/read-slug-pages";
 import type { YdbQueryExecutor } from "@/lib/ydb/client";
 import { TABLES } from "@/lib/ydb/schema";
 import { ExecuteQuerySettings, Types, TypedValues, withSession, isYdbConfigured } from "@/lib/ydb/client";
@@ -13,7 +16,7 @@ import {
   avatarUrlFromId,
 } from "@/lib/auth/avatar-repository";
 import type { PublicUserReference } from "@/lib/auth/repository";
-import type { ApprovalStatus, PetKind, PublicPet } from "@/lib/pets/types";
+import type { ApprovalStatus, PetKind, PublicPet, PublicPetMetadata } from "@/lib/pets/types";
 import { withBasePath } from "@/lib/base-path";
 import type { RelatedPetCandidate } from "@/lib/pets/related/related-pets";
 import { slugify, type PetJson } from "@/lib/pets/validation";
@@ -50,6 +53,8 @@ const EMPTY_METRICS: PetMetrics = {
   likeCount: 0,
 };
 const PET_STATUS_WRITE_MAX_ATTEMPTS = 3;
+// ExecuteDataQuery can truncate a result at 1,000 rows. pet_slug is the primary key.
+const METRICS_BATCH_SIZE = 1000;
 
 type PetRow = {
   slug: string;
@@ -125,11 +130,20 @@ ORDER BY created_at DESC, slug ASC${limitClause ? `\n${limitClause}` : ""};
 export async function listApprovedPets(
   filters: PetFilters = {},
 ): Promise<PublicPet[]> {
-  return listApprovedPetsWithQuery(filters, approvedPetsNewestQuery());
+  return withPetMetrics(await readApprovedPetMetadata(filters, "newest"));
+}
+
+export function listApprovedPetMetadata(): Promise<PublicPetMetadata[]> {
+  return readApprovedPetMetadata({}, "catalog");
 }
 
 export async function listApprovedPetsForSearch(): Promise<PublicPet[]> {
-  return listApprovedPetsWithQuery({}, approvedPetsCatalogQuery());
+  return withPetMetrics(await listApprovedPetMetadata());
+}
+
+export async function withPetMetrics(pets: readonly PublicPetMetadata[]): Promise<PublicPet[]> {
+  const metrics = await getMetricsBySlugs(pets.map(pet => pet.slug));
+  return pets.map(pet => ({ ...pet, ...(metrics.get(pet.slug) ?? EMPTY_METRICS) }));
 }
 
 export async function listApprovedPetSitemapEntries(
@@ -164,21 +178,7 @@ ORDER BY created_at DESC, slug ASC;
       return rowsFromResult(await session.executeQuery(query, parameters));
     }
 
-    // Table ExecuteDataQuery can silently cap its result. A scan streams the full list.
-    // Keep accumulation inside the session attempt so a retry cannot reuse partial rows.
-    const collected: ReturnType<typeof rowsFromResult> = [];
-    let incomplete = false;
-    await session.streamExecuteScanQuery(query, (part) => {
-      if (incomplete) return;
-      const chunk = rowsFromResult({ resultSets: [part.resultSet] });
-      if (part.resultSet?.truncated || collected.length + chunk.length > 50_000) {
-        incomplete = true;
-        return;
-      }
-      collected.push(...chunk);
-    }, parameters);
-    if (incomplete) throw new Error("Incomplete image sitemap result");
-    return collected;
+    return streamApprovedRows(session, query, parameters, 50_000);
   });
 
   return rows.map((row) => ({
@@ -210,19 +210,21 @@ export async function listRelatedPetCandidates(): Promise<
 
   if (!isYdbConfigured()) return [];
 
-  const result = await withSession((session) =>
-    session.executeQuery(
+  const rows = await withSession((session) =>
+    readSlugPages(
+      { execute: (sql, params) => session.executeQuery(sql, params), values: TypedValues },
       `
 DECLARE $status AS Utf8;
 SELECT slug, display_name, kind, tags_json, description, approved_at, created_at
 FROM ${TABLES.pets}
-WHERE status = $status;
+WHERE status = $status
       `,
       { $status: TypedValues.utf8("approved") },
+      { column: "slug" },
     ),
   );
 
-  return rowsFromResult(result).map((row) => ({
+  return rows.map((row) => ({
     slug: textAt(row, 0),
     displayName: textAt(row, 1),
     kind: parseKind(textAt(row, 2)),
@@ -256,37 +258,60 @@ WHERE status = $status;
   return row ? uintAt(row, 0) : 0;
 }
 
-async function listApprovedPetsWithQuery(
-  filters: PetFilters,
+async function streamApprovedRows(
+  session: Session,
   query: string,
-): Promise<PublicPet[]> {
+  parameters: Parameters<Session["executeQuery"]>[1],
+  maxRows = Infinity,
+) {
+  // Keep the accumulator inside the session attempt so retries start clean.
+  const rows: ReturnType<typeof rowsFromResult> = [];
+  let incomplete = false;
+  await session.streamExecuteScanQuery(query, (part) => {
+    if (incomplete || !part.resultSet) return;
+    const chunk = rowsFromResult({ resultSets: [part.resultSet] });
+    if (part.resultSet.truncated || rows.length + chunk.length > maxRows) {
+      incomplete = true;
+      return;
+    }
+    rows.push(...chunk);
+  }, parameters);
+  if (incomplete) throw new Error("Incomplete approved pet stream");
+  return rows;
+}
+
+async function readApprovedPetMetadata(
+  filters: PetFilters,
+  scope: "newest" | "catalog",
+): Promise<PublicPetMetadata[]> {
   if (isMockPetsDataSource()) {
-    return listMockPets(filters, "approved");
+    return listMockPetRows(filters, "approved").map(pet =>
+      toPublicPetMetadata(pet, mockOwnerReference(pet)),
+    );
   }
 
   if (!isYdbConfigured()) return [];
 
-  const result = await withSession((session) =>
-    session.executeQuery(
-      query,
-      { $status: TypedValues.utf8("approved") },
-    ),
-  );
+  const catalog = await withSession(async (session) => {
+    const parameters = { $status: TypedValues.utf8("approved") };
+    if (scope === "catalog") {
+      return streamApprovedRows(session, approvedPetsCatalogQuery(), parameters);
+    }
+
+    const result = await session.executeQuery(approvedPetsNewestQuery(), parameters);
+    if (result.resultSets?.length !== 1 || result.resultSets[0].truncated) {
+      throw new Error("Incomplete newest pets result");
+    }
+    return rowsFromResult(result);
+  });
 
   const normalizedFilters = normalizeGalleryFilters(filters);
-  const rows = rowsFromResult(result)
+  const rows = catalog
     .map(parsePetRow)
     .filter((pet) => matchesGalleryFilters(pet, normalizedFilters));
-  const metricsBySlug = await getMetricsBySlugs(rows.map((row) => row.slug));
   const profilesByUserId = await getOwnerProfilesByRows(rows);
 
-  return rows.map((row) =>
-    toPublicPet(
-      row,
-      metricsBySlug.get(row.slug) ?? EMPTY_METRICS,
-      profilesByUserId.get(row.ownerId),
-    ),
-  );
+  return rows.map(row => toPublicPetMetadata(row, profilesByUserId.get(row.ownerId)));
 }
 
 export async function getApprovedPetBySlug(
@@ -480,7 +505,9 @@ WHERE status = $status AND (${predicate});
 
 export async function listPendingPets(): Promise<PublicPet[]> {
   if (isMockPetsDataSource()) {
-    return listMockPets({}, "pending");
+    return listMockPetRows({}, "pending").map(pet =>
+      toPublicPet(pet, pet.metrics, mockOwnerReference(pet)),
+    );
   }
 
   if (!isYdbConfigured()) return [];
@@ -1084,33 +1111,42 @@ async function getMetrics(slug: string): Promise<PetMetrics> {
 }
 
 async function getMetricsBySlugs(slugs: string[]): Promise<Map<string, PetMetrics>> {
+  if (isMockPetsDataSource()) {
+    return new Map(slugs.map(slug => [slug, getMockPetBySlug(slug)?.metrics ?? EMPTY_METRICS]));
+  }
   if (!isYdbConfigured() || slugs.length === 0) return new Map();
 
   const uniqueSlugs = Array.from(new Set(slugs));
-
-  const result = await withSession((session) =>
-    session.executeQuery(
-      `
+  const query = `
 DECLARE $slugs AS List<Utf8>;
 SELECT pet_slug, download_count, install_count, like_count
 FROM ${TABLES.metrics}
 WHERE pet_slug IN $slugs;
-      `,
-      { $slugs: TypedValues.list(Types.UTF8, uniqueSlugs) },
-      undefined,
-      new ExecuteQuerySettings().withKeepInCache(true),
-    ),
-  );
+  `;
 
-  const metrics = new Map<string, PetMetrics>();
-  for (const row of rowsFromResult(result)) {
-    metrics.set(textAt(row, 0), {
-      downloadCount: uintAt(row, 1),
-      installCount: uintAt(row, 2),
-      likeCount: uintAt(row, 3),
-    });
-  }
-  return metrics;
+  return withSession(async (session) => {
+    const metrics = new Map<string, PetMetrics>();
+    for (let offset = 0; offset < uniqueSlugs.length; offset += METRICS_BATCH_SIZE) {
+      const batch = uniqueSlugs.slice(offset, offset + METRICS_BATCH_SIZE);
+      const result = await session.executeQuery(
+        query,
+        { $slugs: TypedValues.list(Types.UTF8, batch) },
+        undefined,
+        new ExecuteQuerySettings().withKeepInCache(true),
+      );
+      if (result.resultSets?.length !== 1 || result.resultSets[0].truncated) {
+        throw new Error("Incomplete pet metrics batch");
+      }
+      for (const row of rowsFromResult(result)) {
+        metrics.set(textAt(row, 0), {
+          downloadCount: uintAt(row, 1),
+          installCount: uintAt(row, 2),
+          likeCount: uintAt(row, 3),
+        });
+      }
+    }
+    return metrics;
+  });
 }
 
 async function insertReview(input: {
@@ -1219,6 +1255,13 @@ function toPublicPet(
   metrics: PublicPetMetrics,
   ownerProfile?: PublicUserReference,
 ): PublicPet {
+  return { ...toPublicPetMetadata(row, ownerProfile), ...metrics };
+}
+
+function toPublicPetMetadata(
+  row: PetRow,
+  ownerProfile?: PublicUserReference,
+): PublicPetMetadata {
   return {
     id: row.id,
     slug: row.slug,
@@ -1239,9 +1282,6 @@ function toPublicPet(
     publicAuthorEmail: row.publicAuthorEmail,
     createdAt: row.createdAt,
     approvedAt: row.approvedAt,
-    downloadCount: metrics.downloadCount,
-    installCount: metrics.installCount,
-    likeCount: metrics.likeCount,
   };
 }
 
@@ -1249,10 +1289,10 @@ function toPublicUrl(value: string): string {
   return value.startsWith("/") ? withBasePath(value) : value;
 }
 
-function listMockPets(
+function listMockPetRows(
   filters: PetFilters,
   status: ApprovalStatus,
-): PublicPet[] {
+) {
   const normalizedFilters = normalizeGalleryFilters(filters);
 
   return listMockPetRecords()
@@ -1260,8 +1300,7 @@ function listMockPets(
       if (pet.status !== status) return false;
       return matchesGalleryFilters(pet, normalizedFilters);
     })
-    .sort(comparePetRowsNewestFirst)
-    .map((pet) => toPublicPet(pet, pet.metrics, mockOwnerReference(pet)));
+    .sort(comparePetRowsNewestFirst);
 }
 
 function comparePetRowsNewestFirst(

@@ -318,7 +318,7 @@ describe("related pets repository", () => {
           updatedAt: "2026-08-03T10:01:00.000Z",
         };
       }
-      return { resultSets: [] };
+      return { resultSets: [{ rows: [] }] };
     });
     const expectedInputRevision =
       await harness.repository.getRankingInputRevision(EMPTY_INPUT_SCOPE);
@@ -409,7 +409,7 @@ describe("related pets repository", () => {
           ),
         };
       }
-      return { resultSets: [] };
+      return { resultSets: [{ rows: [] }] };
     });
     const expectedInputRevision =
       await harness.repository.getRankingInputRevision(EMPTY_INPUT_SCOPE);
@@ -556,7 +556,7 @@ describe("related pets repository", () => {
       if (statement.includes("FROM codex_pet_search_embeddings")) {
         return embeddingRevisionResult(embeddingUpdatedAt);
       }
-      return { resultSets: [] };
+      return { resultSets: [{ rows: [] }] };
     });
     const expectedInputRevision =
       await harness.repository.getRankingInputRevision(inputScope);
@@ -605,7 +605,7 @@ describe("related pets repository", () => {
       if (statement.includes("FROM codex_pet_search_captions")) {
         return captionRevisionResult(captionUpdatedAt);
       }
-      return { resultSets: [] };
+      return { resultSets: [{ rows: [] }] };
     });
     const expectedInputRevision =
       await harness.repository.getRankingInputRevision(inputScope);
@@ -651,7 +651,7 @@ describe("related pets repository", () => {
       if (statement.includes("FROM codex_pet_related_annotations")) {
         return annotationRevisionResult(annotationUpdatedAt);
       }
-      return { resultSets: [] };
+      return { resultSets: [{ rows: [] }] };
     });
     const expectedInputRevision =
       await harness.repository.getRankingInputRevision(inputScope);
@@ -694,7 +694,7 @@ describe("related pets repository", () => {
             active: "generation-1",
             status: "building",
           })
-        : { resultSets: [] },
+        : { resultSets: [{ rows: [] }] },
     );
 
     await expect(
@@ -722,7 +722,7 @@ describe("related pets repository", () => {
     const superseded = createHarness(async (statement) =>
       statement.includes("SELECT state_id")
         ? stateResult({ requested: "generation-3", active: "generation-1" })
-        : { resultSets: [] },
+        : { resultSets: [{ rows: [] }] },
     );
     await expect(
       superseded.repository.activateGeneration({
@@ -807,7 +807,7 @@ describe("related pets repository", () => {
           status: "building",
         });
       }
-      return { resultSets: [] };
+      return { resultSets: [{ rows: [] }] };
     });
     const expectedInputRevision =
       await harness.repository.getRankingInputRevision(inputScope);
@@ -922,7 +922,7 @@ describe("related pets repository", () => {
           rankingRevision: "ranking-v1",
         };
       }
-      return { resultSets: [] };
+      return { resultSets: [{ rows: [] }] };
     });
     const input = {
       generationId: "generation-2",
@@ -1031,7 +1031,7 @@ describe("related pets repository", () => {
             status: "ready",
             rankingRevision: "ranking-v2",
           })
-        : { resultSets: [] },
+        : { resultSets: [{ rows: [] }] },
     );
 
     await expect(
@@ -1508,7 +1508,7 @@ describe("related pets repository", () => {
         if (statement.includes("UPDATE codex_pet_related_state")) {
           recovered = true;
         }
-        return { resultSets: [] };
+        return { resultSets: [{ rows: [] }] };
       });
       const input = {
         expectedRequestedGenerationId: "generation-incomplete",

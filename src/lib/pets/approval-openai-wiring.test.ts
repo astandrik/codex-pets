@@ -42,6 +42,9 @@ describe("production approval wiring", () => {
     const order = [mocks.metadata, mocks.search, mocks.related, mocks.annotation, mocks.vision, mocks.build, mocks.finalize]
       .map((fn) => fn.mock.invocationCallOrder[0]);
     expect(order).toEqual([...order].sort((a, b) => a - b));
+    expect(mocks.build).toHaveBeenCalledWith(expect.objectContaining({
+      deadlineMs: Date.parse(preparation.leaseUntil) - 60_000,
+    }));
   });
   it.each(["other-owner", "expired", "invalid-date", "paused", "changed-pet"])("blocks %s before metadata calls and publication", async (scenario) => {
     if (scenario === "other-owner") mocks.getPreparation.mockResolvedValue({ ...preparation, leaseOwner: "other" });

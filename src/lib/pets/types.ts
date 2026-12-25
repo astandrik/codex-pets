@@ -190,7 +190,7 @@ export type PetGenerationRequestReferenceImage = {
   sizeBytes: number;
 };
 
-export type PublicPet = {
+export type PublicPetMetadata = {
   id: string;
   slug: string;
   displayName: string;
@@ -210,6 +210,9 @@ export type PublicPet = {
   publicAuthorEmail?: string | null;
   createdAt: string;
   approvedAt: string | null;
+};
+
+export type PublicPet = PublicPetMetadata & {
   downloadCount: number;
   installCount: number;
   likeCount: number;

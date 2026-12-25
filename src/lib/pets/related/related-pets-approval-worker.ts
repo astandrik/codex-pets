@@ -55,6 +55,7 @@ type WorkerDependencies<Pet extends PreparedPet> = {
   buildGeneration: (input: {
     generationId: string;
     pet: Pet & { status: "approved" };
+    deadlineMs: number;
   }) => Promise<{
     inputScope: ApprovalRankingInputScope;
     expectedInputRevision: string;
@@ -90,6 +91,8 @@ type WorkerDependencies<Pet extends PreparedPet> = {
 };
 
 const LEASE_MS = 30 * 60_000;
+// Leave time for the final transaction or recording a retry under this lease.
+const FINALIZATION_RESERVE_MS = 60_000;
 const RETRYABLE_FAILURES = new Set([
   "preparation_failed",
   "network_error",
@@ -102,6 +105,7 @@ const RETRYABLE_FAILURES = new Set([
   "generation_conflict",
   "generation_incomplete",
   "ranking_inputs_changed",
+  "ranking_timeout",
 ]);
 
 export function createRelatedPetApprovalWorker<Pet extends PreparedPet>(
@@ -135,13 +139,25 @@ export function createRelatedPetApprovalWorker<Pet extends PreparedPet>(
       ) {
         throw preparationFailure("stale_submission");
       }
+      const deadlineMs = Date.parse(preparation.leaseUntil) - FINALIZATION_RESERVE_MS;
+      const checkBudget = () => {
+        const now = dependencies.now();
+        if (!Number.isFinite(deadlineMs) || now.getTime() >= deadlineMs) {
+          throw preparationFailure("ranking_timeout");
+        }
+        return now;
+      };
+      checkBudget();
       const preparedPet = { ...pet, status: "approved" as const };
       await dependencies.prepareSignals(preparedPet, { preparation, workerId });
+      checkBudget();
       generationId = dependencies.createGenerationId();
       const generation = await dependencies.buildGeneration({
         generationId,
         pet: preparedPet,
+        deadlineMs,
       });
+      const finalizeAt = checkBudget();
       let finalization: ApprovalPreparationFinalizeResult;
       try {
         finalization = await dependencies.finalize({
@@ -149,7 +165,7 @@ export function createRelatedPetApprovalWorker<Pet extends PreparedPet>(
           workerId,
           preparedGenerationId: generationId,
           reviewId: dependencies.createReviewId(),
-          now: dependencies.now().toISOString(),
+          now: finalizeAt.toISOString(),
           ...generation,
         });
       } catch (error) {
@@ -280,9 +296,10 @@ const productionWorker = createRelatedPetApprovalWorker({
   claim: claimNextApprovalPreparation,
   getPet: getPetForApprovalPreparationById,
   prepareSignals: prepareProductionSignals,
-  buildGeneration: async ({ generationId, pet }) => {
+  buildGeneration: async ({ generationId, pet, deadlineMs }) => {
     const prepared = await prepareRelatedPetsGeneration({
       generationId,
+      deadlineMs,
       pendingPet: pet,
       includeVisual: true,
     });

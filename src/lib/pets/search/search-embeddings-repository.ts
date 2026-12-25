@@ -1,3 +1,4 @@
+import { readSlugPages } from "@/lib/pets/read-slug-pages";
 import { embeddingToBuffer } from "@/lib/pets/search/search-embeddings";
 import { isYdbConfigured, TypedValues, withSession } from "@/lib/ydb/client";
 import {
@@ -60,20 +61,22 @@ export function createSearchEmbeddingsRepository(
   ): Promise<StoredRawPetSearchEmbedding[]> {
     if (!dependencies.isConfigured()) return [];
 
-    const result = await dependencies.execute(
+    const rows = await readSlugPages(
+      dependencies,
       `
 DECLARE $model_revision AS Utf8;
 
 SELECT model_revision, pet_slug, source_hash, dimensions, embedding, updated_at
 FROM ${TABLES.searchEmbeddings}
-WHERE model_revision = $model_revision;
+WHERE model_revision = $model_revision
       `,
       {
         $model_revision: dependencies.values.utf8(modelRevision),
       },
+      { index: 1 },
     );
 
-    return rowsFromResult(result).map((row) => ({
+    return rows.map((row) => ({
       modelRevision: textAt(row, 0),
       slug: textAt(row, 1),
       sourceHash: textAt(row, 2),
@@ -90,7 +93,8 @@ WHERE model_revision = $model_revision;
   }): Promise<StoredSemanticPetMatch[]> {
     if (!dependencies.isConfigured()) return [];
 
-    const result = await dependencies.execute(
+    const rows = await readSlugPages(
+      dependencies,
       `
 DECLARE $model_revision AS Utf8;
 DECLARE $dimensions AS Uint32;
@@ -102,7 +106,6 @@ SELECT pet_slug,
 FROM ${TABLES.searchEmbeddings}
 WHERE model_revision = $model_revision
   AND dimensions = $dimensions
-ORDER BY score DESC;
       `,
       {
         $model_revision: dependencies.values.utf8(input.modelRevision),
@@ -113,11 +116,12 @@ ORDER BY score DESC;
       },
     );
 
-    return rowsFromResult(result).map((row) => ({
+    // Equal scores keep the stable primary-key order across page boundaries.
+    return rows.map((row) => ({
       slug: textAt(row, 0),
       sourceHash: textAt(row, 1),
       score: floatAt(row, 2),
-    }));
+    })).sort((left, right) => right.score - left.score);
   }
 
   async function getMetadata(

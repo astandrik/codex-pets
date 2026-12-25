@@ -1,8 +1,9 @@
 "use client";
 
 import Image from "next/image";
+import { useRouter } from "next/navigation";
 import type { CSSProperties } from "react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ArrowRight, Shuffle } from "@gravity-ui/icons";
 
 import { Button, Flex, Text } from "@/components/GravityUI/GravityUI";
@@ -10,6 +11,7 @@ import { InstallCommandButton } from "@/components/InstallCommand/InstallCommand
 import { withBasePath } from "@/lib/base-path";
 import { trackGoal } from "@/lib/metrics/yandex";
 import { getPetIdleStripUrl } from "@/lib/pets/asset-urls";
+import { fetchPetsPage } from "@/lib/pets/catalog-page-client";
 import { previewCycleDurationMs } from "@/lib/pets/preview-timing";
 import { PET_SHEET, PET_STATES } from "@/lib/pets/types";
 import type { PublicPetSummary } from "@/lib/pets/types";
@@ -30,6 +32,7 @@ export type HomeHeroPet = Pick<
 type HomeHeroPetPickerProps = {
   pets: HomeHeroPet[];
   initialIndex: number;
+  catalog?: { size: number; snapshotVersion: string; indexes: number[] };
 };
 
 type StripStyle = CSSProperties & {
@@ -42,18 +45,30 @@ const PREVIEW_STATE = PET_STATES[0];
 const PREVIEW_FRAME_DURATION = `${previewCycleDurationMs(PREVIEW_STATE.key)}ms`;
 const PREVIEW_STRIP_WIDTH = PET_SHEET.cellWidth * PREVIEW_STATE.frames;
 const RECENT_HERO_PET_LIMIT = 5;
+const SHUFFLE_TIMEOUT_MS = 5_000;
 
 export function HomeHeroPetPicker({
   pets,
   initialIndex,
+  catalog,
 }: HomeHeroPetPickerProps) {
-  const [selectedIndex, setSelectedIndex] = useState(() =>
-    normalizeInitialIndex(pets.length, initialIndex),
+  const router = useRouter();
+  const size = catalog?.size ?? pets.length;
+  const choices = pets.map((pet, slot) => ({ pet, index: catalog?.indexes[slot] ?? slot }));
+  const [selected, setSelected] = useState(() =>
+    choices[normalizeInitialIndex(pets.length, initialIndex)],
   );
   const [recentIndexes, setRecentIndexes] = useState<number[]>([]);
-  const pet = pets[selectedIndex];
+  const request = useRef<AbortController | null>(null);
+  const [loading, setLoading] = useState(false);
+  const pet = selected?.pet;
 
-  if (!pet) {
+  useEffect(() => () => {
+    request.current?.abort();
+    request.current = null;
+  }, []);
+
+  if (!pet || pets.length === 0) {
     return <FallbackHeroPet />;
   }
 
@@ -64,35 +79,61 @@ export function HomeHeroPetPicker({
     "--home-hero-strip-width": `${PREVIEW_STRIP_WIDTH}px`,
   };
 
-  function handleShuffleClick() {
-    const nextIndex =
-      pickRandomHeroPetIndex(pets.length, selectedIndex, {
-        excludedIndexes: recentIndexes,
-      }) ?? selectedIndex;
-    const nextPet = pets[nextIndex];
+  async function handleShuffleClick() {
+    if (request.current) return;
+    const index = pickRandomHeroPetIndex(size, selected.index, {
+      excludedIndexes: recentIndexes,
+    });
+    if (index === null || index === selected.index) return;
 
-    if (!nextPet || nextIndex === selectedIndex) {
-      return;
+    let next = choices.find(choice => choice.index === index);
+    if (!next && catalog) {
+      const controller = new AbortController();
+      request.current = controller;
+      setLoading(true);
+      const timer = setTimeout(() => controller.abort(), SHUFFLE_TIMEOUT_MS);
+      try {
+        const page = await fetchPetsPage({
+          page: index + 1,
+          pageSize: 1,
+          snapshotVersion: catalog.snapshotVersion,
+          signal: controller.signal,
+        });
+        if (request.current !== controller) return;
+        if (!page) {
+          router.refresh();
+          return;
+        }
+        if (
+          page.pagination.totalItems !== size || page.pagination.pageSize !== 1 ||
+          page.pets.length !== 1 || page.pets[0].status !== "approved"
+        ) {
+          throw new Error("Unexpected lucky pet page");
+        }
+        next = { index, pet: page.pets[0] };
+      } catch {
+        if (request.current !== controller) return;
+        // The server-rendered sample keeps the picker usable while offline.
+        const available = choices.filter(choice =>
+          choice.index !== selected.index && !recentIndexes.includes(choice.index)
+        );
+        next = available[pickRandomHeroPetIndex(available.length) ?? 0];
+      } finally {
+        clearTimeout(timer);
+        if (request.current === controller) {
+          request.current = null;
+          setLoading(false);
+        }
+      }
     }
+    if (!next || next.pet.slug === pet.slug) return;
 
-    setSelectedIndex(nextIndex);
-    setRecentIndexes((indexes) =>
-      [
-        selectedIndex,
-        ...indexes.filter(
-          (index) =>
-            index !== selectedIndex &&
-            index !== nextIndex &&
-            Number.isInteger(index) &&
-            index >= 0 &&
-            index < pets.length,
-        ),
-      ].slice(0, recentHeroPetLimit(pets.length)),
-    );
+    setSelected(next);
+    setRecentIndexes([selected.index, ...recentIndexes].slice(0, recentHeroPetLimit(size)));
     trackGoal("home_hero_pet_shuffle", {
       fromSlug: pet.slug,
-      toSlug: nextPet.slug,
-      toKind: nextPet.kind,
+      toSlug: next.pet.slug,
+      toKind: next.pet.kind,
       surface: "home_hero",
     });
   }
@@ -192,7 +233,8 @@ export function HomeHeroPetPicker({
           view="action"
           size="l"
           onClick={handleShuffleClick}
-          disabled={pets.length < 2}
+          disabled={size < 2 || loading}
+          loading={loading}
         >
           <Button.Icon><Shuffle width={16} height={16} /></Button.Icon>
           I&apos;m feeling lucky

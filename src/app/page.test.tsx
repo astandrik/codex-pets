@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const repositoryMocks = vi.hoisted(() => ({
   listApprovedPetsForSearch: vi.fn(),
@@ -29,9 +29,6 @@ const metadataMocks = vi.hoisted(() => ({
   getHomepageJsonLdGraph: vi.fn(() => ({})),
 }));
 
-vi.mock("next/cache", () => ({
-  unstable_cache: (callback: unknown) => callback,
-}));
 vi.mock("@/lib/pets/repository", () => ({
   listApprovedPetsForSearch: repositoryMocks.listApprovedPetsForSearch,
 }));
@@ -70,7 +67,10 @@ const approvedPets = Array.from({ length: 30 }, (_, index) =>
 );
 
 describe("homepage catalog", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
   beforeEach(() => {
+    vi.stubGlobal(Symbol.for("codex-pets.approved-catalog"), undefined);
     vi.clearAllMocks();
     vi.resetModules();
     homePageMocks.props = null;
@@ -102,6 +102,7 @@ describe("homepage catalog", () => {
       showLandingContent: true,
       totalPets: 30,
       catalogTotalPets: 30,
+      snapshotVersion: catalogMocks.props?.snapshotVersion,
     });
     expect(
       (homePageMocks.props?.pets as Array<{ slug: string }>).map(

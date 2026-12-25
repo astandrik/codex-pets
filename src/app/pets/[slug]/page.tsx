@@ -173,9 +173,6 @@ export default async function PetPage({ params }: PetPageProps) {
           ...pet,
           ownerName,
           ownerProfileSlug,
-          downloadCount: metrics.downloadCount,
-          installCount: metrics.installCount,
-          likeCount: metrics.likeCount,
         })
       : null;
   const petJsonLd =

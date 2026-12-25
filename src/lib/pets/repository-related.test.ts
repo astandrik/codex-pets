@@ -35,7 +35,7 @@ describe("listRelatedPetCandidates", () => {
     vi.resetModules();
     vi.unstubAllEnvs();
     mocks.isYdbConfigured.mockReturnValue(true);
-    mocks.executeQuery.mockResolvedValue({ resultSets: [] });
+    mocks.executeQuery.mockResolvedValue({ resultSets: [{ rows: [] }] });
     mocks.rowsFromResult.mockReturnValue([]);
     mocks.withSession.mockImplementation((callback) =>
       callback({ executeQuery: mocks.executeQuery }),
@@ -102,6 +102,19 @@ describe("listRelatedPetCandidates", () => {
         createdAt: "2026-06-01T00:00:00.000Z",
       },
     ]);
+  });
+
+  it("includes the full candidate set in the verification fingerprint", async () => {
+    const slugs = Array.from({ length: 1_025 }, (_, i) => `pet-${String(i).padStart(4, "0")}`);
+    mocks.rowsFromResult.mockImplementation((result) => result.resultSets[0].rows);
+    mocks.executeQuery.mockImplementation(async (sql: string, params) => {
+      const start = params.$after_slug ? slugs.indexOf(params.$after_slug.value) + 1 : 0;
+      const limit = Number(/LIMIT (\d+)/.exec(sql)?.[1] ?? 1000);
+      const rows = slugs.slice(start, start + limit).map(textValue => ({ items: [{ textValue }] }));
+      return { resultSets: [{ rows }] };
+    });
+    const candidates = await listRelatedPetCandidates();
+    expect(candidates.map(pet => pet.slug)).toEqual(slugs);
   });
 
   it("returns an empty list when YDB is not configured", async () => {

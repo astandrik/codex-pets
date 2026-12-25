@@ -5,7 +5,7 @@ import {
   getPetPreviewUrl,
 } from "@/lib/pets/asset-urls";
 import { spriteDimensions } from "@/lib/pets/sprite-rendering";
-import type { PetKind, PublicPet } from "@/lib/pets/types";
+import type { PetKind, PublicPetMetadata } from "@/lib/pets/types";
 import {
   buildAgentBadgeCode,
   buildAgentCardCode,
@@ -72,7 +72,7 @@ export type AgentSearchFilters = {
   limit: number;
 };
 
-export function createAgentPet(pet: PublicPet): AgentPet {
+export function createAgentPet(pet: PublicPetMetadata): AgentPet {
   const pageUrl = toPublicUrl(`/pets/${encodeURIComponent(pet.slug)}`);
   const petJsonUrl = toAgentPublicUrl(pet.petJsonUrl);
   const spritesheetUrl = toAgentPublicUrl(pet.spritesheetUrl);
@@ -159,7 +159,7 @@ export function createAgentPet(pet: PublicPet): AgentPet {
   };
 }
 
-export function createAgentPets(pets: PublicPet[]): AgentPet[] {
+export function createAgentPets(pets: readonly PublicPetMetadata[]): AgentPet[] {
   return pets.map(createAgentPet);
 }
 

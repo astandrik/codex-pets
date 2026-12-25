@@ -129,6 +129,7 @@ export default async function Home({ searchParams }: HomeProps) {
       />
       <HomePage
         pets={pets}
+        snapshotVersion={snapshotVersion}
         totalPets={pets.length}
         catalogTotalPets={result.total}
         showLandingContent={showLandingContent}

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { renderToStaticMarkup } from "react-dom/server";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const router = vi.hoisted(() => ({
   push: vi.fn(),
@@ -20,6 +20,7 @@ const recommendationMocks = vi.hoisted(() => ({
 vi.mock("next/navigation", () => ({
   useRouter: () => router,
 }));
+vi.mock("@/components/HomePage/HomeHeroPetPicker", { spy: true });
 vi.mock(
   "@/components/HomePage/recommendation-entry-points",
   async (importOriginal) => {
@@ -36,12 +37,14 @@ vi.mock(
 );
 
 import { HomePage } from "@/components/HomePage/HomePage";
+import { HomeHeroPetPicker } from "@/components/HomePage/HomeHeroPetPicker";
 import type { PublicPetSummary } from "@/lib/pets/types";
 
 describe("HomePage visible content", () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
+  afterEach(() => vi.restoreAllMocks());
 
   it("keeps long agent-only index copy out of the visual homepage", () => {
     const container = renderHomePage();
@@ -111,6 +114,7 @@ describe("HomePage visible content", () => {
     const container = renderHomePage({ showLandingContent: false });
 
     expect(container.querySelector(".home-hero-card")).toBeNull();
+    expect(HomeHeroPetPicker).not.toHaveBeenCalled();
     expect(container.querySelector(".home-ask-ai")).toBeNull();
     expect(container.querySelector("#community-projects")).toBeNull();
     expect(container.querySelector("#gallery h1")?.textContent).toContain(
@@ -164,6 +168,42 @@ describe("HomePage visible content", () => {
       "Pet 13",
     );
   });
+
+  it("sends a bounded sample to the client while keeping the full catalog for recommendations", () => {
+    vi.spyOn(Math, "random").mockReturnValue(0.999999);
+    const pets = Array.from({ length: 1_026 }, (_, index) => createPet(index + 1));
+    const page = renderHomePage({ pets, totalPets: pets.length, catalogTotalPets: 3 });
+    const [{ pets: choices, initialIndex, catalog }] = vi.mocked(HomeHeroPetPicker).mock.calls[0];
+
+    expect(catalog).toEqual({
+      size: pets.length,
+      snapshotVersion: "gallery-snapshot",
+      indexes: choices.map(choice => pets.findIndex(pet => pet.slug === choice.slug)),
+    });
+    expect(choices.length).toBe(12);
+    expect(new Set(choices.map(pet => pet.slug)).size).toBe(12);
+    expect(choices[initialIndex].slug).toBe("pet-1026");
+    expect(choices[initialIndex]).not.toHaveProperty("downloadCount");
+    expect(page.querySelector(".home-hero-pet__name")?.textContent).toBe("Pet 1026");
+    expect(page.textContent).toContain("1026 approved pets");
+    expect(recommendationMocks.buildHomeRecommendationEntryPoints).toHaveBeenCalledWith(pets);
+  });
+
+  it("keeps all choices in a small catalog and handles repeated random draws without duplicates", () => {
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const pets = Array.from({ length: 50 }, (_, index) => createPet(index + 1));
+    const slugs = pets.map(pet => pet.slug);
+    renderHomePage({ pets: pets.slice(0, 5) });
+    renderHomePage({ pets });
+    const calls = vi.mocked(HomeHeroPetPicker).mock.calls;
+    expect(calls[0][0].pets.map(pet => pet.slug)).toEqual(slugs.slice(0, 5));
+    expect(calls[0][0].catalog).toBeUndefined();
+    const sample = calls[1][0].pets.map(pet => pet.slug);
+    expect(sample.length).toBe(12);
+    expect(new Set(sample).size).toBe(12);
+    expect(sample).toContain("pet-1");
+    expect(pets.map(pet => pet.slug)).toEqual(slugs);
+  });
 });
 
 function renderHomePage(
@@ -175,6 +215,7 @@ function renderHomePage(
       pets: [],
       totalPets: 0,
       catalogTotalPets: 0,
+      snapshotVersion: "gallery-snapshot",
       showLandingContent: true,
       catalog: "catalog-slot",
       ...overrides,
