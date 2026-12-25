@@ -182,16 +182,20 @@ function createVectorMatcher(
   candidates?: ReadonlySet<string>,
 ) {
   if (!queries || !documents) return () => [];
-  // Retain one norm per document. Normalize the dot product in the original
-  // order so scores at the qualification thresholds and ties stay identical.
-  const entries: Array<{ slug: string; vector: readonly number[]; norm: number }> = [];
-  for (const [slug, vector] of documents) {
-    if (candidates && !candidates.has(slug)) continue;
-    entries.push({ slug, vector, norm: squaredNorm(vector) });
-  }
+  let entries: Array<{ slug: string; vector: readonly number[]; norm: number }> | undefined;
   return (sourceSlug: string): RelatedPetV24Similarity[] => {
     const source = queries.get(sourceSlug);
     if (!source) return [];
+    // Evaluations with precomputed matches never need the raw documents.
+    // For a full rebuild, reuse their norms across all sources in this catalog.
+    if (!entries) {
+      const prepared = [];
+      for (const [slug, vector] of documents) {
+        if (candidates && !candidates.has(slug)) continue;
+        prepared.push({ slug, vector, norm: squaredNorm(vector) });
+      }
+      entries = prepared;
+    }
     const norm = squaredNorm(source);
     const matches: RelatedPetV24Similarity[] = [];
     for (const entry of entries) {

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { RelatedPetCandidate } from "@/lib/pets/related/related-pets";
 import { embeddingToBuffer } from "@/lib/pets/search/search-embeddings";
@@ -149,6 +149,46 @@ describe("V24 vector helpers", () => {
 });
 
 describe("V24 related-pet ranking", () => {
+  it("uses precomputed matches without reading the evaluator's raw vector maps", () => {
+    const candidates = [candidate("source"), candidate("left"), candidate("right")];
+    const matches = [{ slug: "right", score: 1 }, { slug: "left", score: 0.3 }];
+    const input = {
+      source: candidates[0], candidates, profile: PROFILE,
+      precomputedMatches: { text: matches, annotation: matches, visual: matches },
+    };
+    const vectors = new Map([["source", [1, 0]], ["left", [1, 0]], ["right", [0, 1]]]);
+    const scan = vi.spyOn(vectors, Symbol.iterator);
+    const lookup = vi.spyOn(vectors, "get");
+
+    const actual = rankRelatedPetsV24WithDiagnostics({
+      ...input,
+      textQueryVectors: vectors, textDocumentVectors: vectors,
+      annotationQueryVectors: vectors, annotationDocumentVectors: vectors,
+      visualVectors: vectors,
+    });
+
+    expect(actual.slugs).toEqual(["right", "left"]);
+    expect(actual).toEqual(rankRelatedPetsV24WithDiagnostics(input));
+    expect(scan).not.toHaveBeenCalled();
+    expect(lookup).not.toHaveBeenCalled();
+  });
+
+  it("prepares documents on the first available query and reuses them across sources", () => {
+    const candidates = [candidate("missing"), candidate("left"), candidate("right")];
+    const documents = new Map([["left", [1, 0]], ["right", [0, 1]]]);
+    const scan = vi.spyOn(documents, Symbol.iterator);
+    const rank = createRelatedPetsV24CatalogRanker({
+      candidates, profile: PROFILE, textQueryVectors: documents, textDocumentVectors: documents,
+    });
+
+    expect(scan).not.toHaveBeenCalled();
+    expect(rank(candidates[0])).toEqual(["left", "right"]);
+    expect(scan).not.toHaveBeenCalled();
+    expect(rank(candidates[1])).toEqual(["right", "missing"]);
+    expect(rank(candidates[2])).toEqual(["left", "missing"]);
+    expect(scan).toHaveBeenCalledOnce();
+  });
+
   it("reuses catalog inputs without changing exact ranks or leaking candidates across sources", () => {
     const candidates = Array.from({ length: 13 }, (_, i) =>
       candidate(`pet-${i}`, { tags: [" Pixel ", "pixel", `mood-${i % 3}`] })
