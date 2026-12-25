@@ -15,7 +15,7 @@ import {
   avatarUrlFromId,
 } from "@/lib/auth/avatar-repository";
 import type { PublicUserReference } from "@/lib/auth/repository";
-import type { ApprovalStatus, PetKind, PublicPet } from "@/lib/pets/types";
+import type { ApprovalStatus, PetKind, PublicPet, PublicPetMetadata } from "@/lib/pets/types";
 import { withBasePath } from "@/lib/base-path";
 import type { RelatedPetCandidate } from "@/lib/pets/related/related-pets";
 import { slugify, type PetJson } from "@/lib/pets/validation";
@@ -129,11 +129,20 @@ ORDER BY created_at DESC, slug ASC${limitClause ? `\n${limitClause}` : ""};
 export async function listApprovedPets(
   filters: PetFilters = {},
 ): Promise<PublicPet[]> {
-  return listApprovedPetsWithQuery(filters, "newest");
+  return withPetMetrics(await readApprovedPetMetadata(filters, "newest"));
+}
+
+export function listApprovedPetMetadata(): Promise<PublicPetMetadata[]> {
+  return readApprovedPetMetadata({}, "catalog");
 }
 
 export async function listApprovedPetsForSearch(): Promise<PublicPet[]> {
-  return listApprovedPetsWithQuery({}, "catalog");
+  return withPetMetrics(await listApprovedPetMetadata());
+}
+
+export async function withPetMetrics(pets: readonly PublicPetMetadata[]): Promise<PublicPet[]> {
+  const metrics = await getMetricsBySlugs(pets.map(pet => pet.slug));
+  return pets.map(pet => ({ ...pet, ...(metrics.get(pet.slug) ?? EMPTY_METRICS) }));
 }
 
 export async function listApprovedPetSitemapEntries(
@@ -268,12 +277,14 @@ async function streamApprovedRows(
   return rows;
 }
 
-async function listApprovedPetsWithQuery(
+async function readApprovedPetMetadata(
   filters: PetFilters,
   scope: "newest" | "catalog",
-): Promise<PublicPet[]> {
+): Promise<PublicPetMetadata[]> {
   if (isMockPetsDataSource()) {
-    return listMockPets(filters, "approved");
+    return listMockPetRows(filters, "approved").map(pet =>
+      toPublicPetMetadata(pet, mockOwnerReference(pet)),
+    );
   }
 
   if (!isYdbConfigured()) return [];
@@ -295,16 +306,9 @@ async function listApprovedPetsWithQuery(
   const rows = catalog
     .map(parsePetRow)
     .filter((pet) => matchesGalleryFilters(pet, normalizedFilters));
-  const metricsBySlug = await getMetricsBySlugs(rows.map((row) => row.slug));
   const profilesByUserId = await getOwnerProfilesByRows(rows);
 
-  return rows.map((row) =>
-    toPublicPet(
-      row,
-      metricsBySlug.get(row.slug) ?? EMPTY_METRICS,
-      profilesByUserId.get(row.ownerId),
-    ),
-  );
+  return rows.map(row => toPublicPetMetadata(row, profilesByUserId.get(row.ownerId)));
 }
 
 export async function getApprovedPetBySlug(
@@ -498,7 +502,9 @@ WHERE status = $status AND (${predicate});
 
 export async function listPendingPets(): Promise<PublicPet[]> {
   if (isMockPetsDataSource()) {
-    return listMockPets({}, "pending");
+    return listMockPetRows({}, "pending").map(pet =>
+      toPublicPet(pet, pet.metrics, mockOwnerReference(pet)),
+    );
   }
 
   if (!isYdbConfigured()) return [];
@@ -1102,6 +1108,9 @@ async function getMetrics(slug: string): Promise<PetMetrics> {
 }
 
 async function getMetricsBySlugs(slugs: string[]): Promise<Map<string, PetMetrics>> {
+  if (isMockPetsDataSource()) {
+    return new Map(slugs.map(slug => [slug, getMockPetBySlug(slug)?.metrics ?? EMPTY_METRICS]));
+  }
   if (!isYdbConfigured() || slugs.length === 0) return new Map();
 
   const uniqueSlugs = Array.from(new Set(slugs));
@@ -1243,6 +1252,13 @@ function toPublicPet(
   metrics: PublicPetMetrics,
   ownerProfile?: PublicUserReference,
 ): PublicPet {
+  return { ...toPublicPetMetadata(row, ownerProfile), ...metrics };
+}
+
+function toPublicPetMetadata(
+  row: PetRow,
+  ownerProfile?: PublicUserReference,
+): PublicPetMetadata {
   return {
     id: row.id,
     slug: row.slug,
@@ -1263,9 +1279,6 @@ function toPublicPet(
     publicAuthorEmail: row.publicAuthorEmail,
     createdAt: row.createdAt,
     approvedAt: row.approvedAt,
-    downloadCount: metrics.downloadCount,
-    installCount: metrics.installCount,
-    likeCount: metrics.likeCount,
   };
 }
 
@@ -1273,10 +1286,10 @@ function toPublicUrl(value: string): string {
   return value.startsWith("/") ? withBasePath(value) : value;
 }
 
-function listMockPets(
+function listMockPetRows(
   filters: PetFilters,
   status: ApprovalStatus,
-): PublicPet[] {
+) {
   const normalizedFilters = normalizeGalleryFilters(filters);
 
   return listMockPetRecords()
@@ -1284,8 +1297,7 @@ function listMockPets(
       if (pet.status !== status) return false;
       return matchesGalleryFilters(pet, normalizedFilters);
     })
-    .sort(comparePetRowsNewestFirst)
-    .map((pet) => toPublicPet(pet, pet.metrics, mockOwnerReference(pet)));
+    .sort(comparePetRowsNewestFirst);
 }
 
 function comparePetRowsNewestFirst(

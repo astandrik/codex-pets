@@ -7,6 +7,7 @@ const searchMocks = vi.hoisted(() => ({
 }));
 const repositoryMocks = vi.hoisted(() => ({
   listApprovedPetsForSearch: vi.fn(),
+  withPetMetrics: vi.fn(),
 }));
 
 vi.mock("@/lib/pets/search/search-runtime", () => ({
@@ -14,6 +15,7 @@ vi.mock("@/lib/pets/search/search-runtime", () => ({
 }));
 vi.mock("@/lib/pets/repository", () => ({
   listApprovedPetsForSearch: repositoryMocks.listApprovedPetsForSearch,
+  withPetMetrics: repositoryMocks.withPetMetrics,
 }));
 vi.mock("next/cache", () => ({
   unstable_cache: (callback: unknown) => callback,
@@ -84,7 +86,17 @@ describe("GET /api/pets", () => {
     vi.resetModules();
     vi.unstubAllEnvs();
     repositoryMocks.listApprovedPetsForSearch.mockResolvedValue([approvedPet]);
+    repositoryMocks.withPetMetrics.mockImplementation(async pets => pets);
     searchMocks.searchApprovedPets.mockResolvedValue({ pets: [], total: 0 });
+  });
+
+  it("adds counters to the selected results before serializing public fields", async () => {
+    searchMocks.searchApprovedPets.mockResolvedValueOnce({ pets: [approvedPet], total: 1 });
+    repositoryMocks.withPetMetrics.mockResolvedValueOnce([{ ...approvedPet, downloadCount: 38 }]);
+    const { GET } = await import("@/app/api/pets/route");
+    const body = await (await GET(new Request("https://pets.example/api/pets"))).json();
+    expect(body.pets[0].downloadCount).toBe(38);
+    expect(body.pets[0]).not.toHaveProperty("contactEmail");
   });
 
   it("returns approved pets as JSON and advertises the TOON alternate", async () => {
@@ -312,9 +324,10 @@ describe("GET /api/pets", () => {
 
   it.each(["JSON", "TOON"] as const)("continues a matching catalog and ranking (%s)", async (format) => {
     const { createApprovedPetsCatalogSnapshot } = await import("@/lib/pets/catalog-snapshot-server");
-    const snapshot = createApprovedPetsCatalogSnapshot([approvedPet]);
+    const snapshot = createApprovedPetsCatalogSnapshot([{ ...approvedPet, downloadCount: 42 }]);
+    repositoryMocks.listApprovedPetsForSearch.mockResolvedValueOnce(snapshot.pets);
     searchMocks.searchApprovedPets.mockResolvedValueOnce({
-      pets: [approvedPet], total: 25, rankingVersion: "stable-ranking",
+      pets: snapshot.pets, total: 25, rankingVersion: "stable-ranking",
     });
     const { GET } = format === "JSON"
       ? await import("@/app/api/pets/route")
@@ -327,7 +340,8 @@ describe("GET /api/pets", () => {
     }));
     expect(response.status).toBe(200);
     const body = format === "TOON" ? decode(await response.text()) : await response.json();
-    expect(body).toMatchObject({ pets: [{ slug: approvedPet.slug }], pagination: { page: 2 } });
+    expect(body).toMatchObject({ pets: [{ slug: approvedPet.slug, downloadCount: 42 }], pagination: { page: 2 } });
+    expect(repositoryMocks.withPetMetrics).not.toHaveBeenCalled();
     expect(searchMocks.searchApprovedPets).toHaveBeenCalledWith(
       { q: "space", kind: "all", tags: [], offset: 24, limit: 24 },
       { catalog: snapshot.pets },

@@ -31,8 +31,8 @@ import { getPetSearchProviders } from "@/lib/pets/search/search-provider-runtime
 import {
   createPetVisualEmbeddingSourceHash,
 } from "@/lib/pets/search/search-vision-contract";
-import { listApprovedPetsForSearch } from "@/lib/pets/repository";
-import type { ApprovalStatus, PublicPet } from "@/lib/pets/types";
+import { listApprovedPetMetadata } from "@/lib/pets/repository";
+import type { ApprovalStatus, PublicPet, PublicPetMetadata } from "@/lib/pets/types";
 import { trackPetSearch } from "@/lib/metrics/yandex-measurement";
 
 type ApprovedSearchPet = PetSearchCatalogItem & {
@@ -286,14 +286,14 @@ function providerFallbackReason(error: unknown): PetSearchFallbackReason {
   return "provider_error";
 }
 
-let runtime: ReturnType<typeof createApprovedPetSearchRuntime<PublicPet>> | undefined;
+let runtime: ReturnType<typeof createApprovedPetSearchRuntime<PublicPetMetadata>> | undefined;
 
 function getSearchRuntime() {
   if (!runtime) {
     const { petSearchRuntimeConfig, petSearchEmbeddingClient } = getPetSearchProviders();
-    runtime = createApprovedPetSearchRuntime<PublicPet>({
+    runtime = createApprovedPetSearchRuntime<PublicPetMetadata>({
       config: petSearchRuntimeConfig,
-      listApprovedPets: listApprovedPetsForSearch,
+      listApprovedPets: listApprovedPetMetadata,
       embeddingClient: petSearchEmbeddingClient,
       findSimilar: findSimilarPetEmbeddings,
       listCaptions: listPetCaptionsWithSources,
@@ -304,10 +304,16 @@ function getSearchRuntime() {
   return runtime;
 }
 
+// Ranking preserves the supplied catalog entries, including cached counters.
+export function searchApprovedPets(
+  input: PetSearchInput,
+  options: { catalog: readonly PublicPet[] },
+): Promise<PetSearchResult<PublicPet>>;
+export function searchApprovedPets(input?: PetSearchInput): Promise<PetSearchResult<PublicPetMetadata>>;
 export async function searchApprovedPets(
   input: PetSearchInput = {},
   options: PetSearchOptions<PublicPet> = {},
-): Promise<PetSearchResult<PublicPet>> {
+): Promise<PetSearchResult<PublicPetMetadata>> {
   const result = await getSearchRuntime().searchApprovedPets(input, options);
   void trackPetSearch({
     mode: result.mode,

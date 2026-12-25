@@ -1,6 +1,6 @@
 import { toPublicUrl } from "@/lib/base-path";
 import { buildPetInstallCommand } from "@/lib/pets/install-command";
-import type { PublicPet } from "@/lib/pets/types";
+import type { PublicPet, PublicPetMetadata } from "@/lib/pets/types";
 import type { PetsPaginationMetadata } from "@/lib/pets/pagination";
 
 export type PublicPetPayload = Omit<
@@ -30,7 +30,7 @@ export function isPublicPetPayload(value: unknown): value is PublicPetPayload {
 }
 
 export function buildManifestPayload(
-  pets: PublicPet[],
+  pets: readonly PublicPetMetadata[],
   generatedAt = new Date().toISOString(),
 ) {
   return {
@@ -105,7 +105,7 @@ export function createPublicPetPayload(pet: PublicPet): PublicPetPayload {
 }
 
 export function buildTagsPayload(
-  pets: PublicPet[],
+  pets: readonly PublicPetMetadata[],
   generatedAt = new Date().toISOString(),
 ) {
   const counts = new Map<string, number>();

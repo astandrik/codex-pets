@@ -1,3 +1,4 @@
+import { decode } from "@toon-format/toon";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Session, Ydb } from "ydb-sdk";
 
@@ -16,8 +17,15 @@ vi.mock("@/lib/ydb/client", async (importOriginal) => ({
   withSession: mocks.withSession,
 }));
 
+import { GET as getManifest } from "@/app/api/manifest/route";
+import { GET as getToonManifest } from "@/app/api/manifest.toon/route";
+import { GET as getPets } from "@/app/api/pets/route";
+import { GET as getToonPets } from "@/app/api/pets.toon/route";
+import { GET as getTags } from "@/app/api/tags/route";
+import { GET as getToonTags } from "@/app/api/tags.toon/route";
 import { ExecuteQuerySettings, TypedValues, Types } from "@/lib/ydb/client";
 import { listApprovedPets, listApprovedPetsForSearch } from "@/lib/pets/repository";
+import { searchApprovedPets } from "@/lib/pets/search/search-runtime";
 
 function catalogResult(slugs: string[]) {
   return {
@@ -72,6 +80,8 @@ describe("catalog metric queries", () => {
   beforeEach(() => {
     vi.resetAllMocks();
     vi.stubEnv("CODEX_PETS_DATA_SOURCE", "ydb");
+    vi.stubEnv("PET_SEARCH_MODE", "lexical");
+    vi.stubEnv("YANDEX_METRIKA_MP_TOKEN", "");
     mocks.isYdbConfigured.mockReturnValue(true);
     mocks.withSession.mockImplementation(work => work(mocks));
   });
@@ -216,6 +226,54 @@ describe("catalog metric queries", () => {
     serveCatalog([]);
     await expect(listApprovedPetsForSearch()).resolves.toEqual([]);
     expect(metricsCalls()).toHaveLength(0);
+  });
+
+  it.each(["JSON", "TOON"])("reads metrics only for the ranked %s page", async format => {
+    const otherPets = Array.from({ length: 1001 }, (_, i) => `pet-${i}`);
+    serveCatalog(["blue-orbit", ...otherPets, "orbit-otter", "orbit"], [["orbit-otter", 42, 3, 5]]);
+
+    const get = format === "JSON" ? getPets : getToonPets;
+    const response = await get(new Request("https://pets.example/api/pets?q=orbit&page=2&pageSize=1"));
+    const body = format === "JSON" ? await response.json() : decode(await response.text());
+    expect(body).toMatchObject({
+      total: 1,
+      pagination: { page: 2, totalItems: 3, totalPages: 3 },
+      pets: [{ slug: "orbit-otter", downloadCount: 42, installCount: 3, likeCount: 5 }],
+    });
+    expect(metricsCalls().map(([, params]) => params)).toEqual([
+      { $slugs: TypedValues.list(Types.UTF8, ["orbit-otter"]) },
+    ]);
+  });
+
+  it("skips metrics for an out-of-range page and a stale ranking", async () => {
+    serveCatalog(["orbit"]);
+    const empty = await getPets(new Request("https://pets.example/api/pets?page=2"));
+    expect(await empty.json()).toMatchObject({ pets: [], pagination: { totalItems: 1 } });
+    const stale = await getPets(new Request("https://pets.example/api/pets?q=orbit", {
+      headers: { "X-Codex-Pets-Catalog-Ranking": "stale" },
+    }));
+    expect(stale.status).toBe(409);
+    expect(metricsCalls()).toHaveLength(0);
+  });
+
+  it("skips metrics for agent search, manifests and tag lists", async () => {
+    serveCatalog(["orbit"]);
+    const result = await searchApprovedPets({ q: "orbit" });
+    expect(result.pets).toMatchObject([{ slug: "orbit" }]);
+    expect(result.pets[0]).not.toHaveProperty("downloadCount");
+    for (const get of [getManifest, getToonManifest, getTags, getToonTags]) {
+      expect((await get()).status).toBe(200);
+    }
+    expect(metricsCalls()).toHaveLength(0);
+  });
+
+  it("keeps the original nonzero mock counters when serving a page without YDB", async () => {
+    vi.stubEnv("CODEX_PETS_DATA_SOURCE", "mock");
+    const response = await getPets(new Request("https://pets.example/api/pets?q=orbit-otter&pageSize=1"));
+    expect((await response.json()).pets).toMatchObject([
+      { slug: "orbit-otter", downloadCount: 37, installCount: 18, likeCount: 12 },
+    ]);
+    expect(mocks.withSession).not.toHaveBeenCalled();
   });
 
   it("skips all queries when YDB is not configured", async () => {

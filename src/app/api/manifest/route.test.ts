@@ -2,11 +2,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { decode } from "@toon-format/toon";
 
 const repositoryMocks = vi.hoisted(() => ({
-  listApprovedPetsForSearch: vi.fn(),
+  listApprovedPetMetadata: vi.fn(),
 }));
 
 vi.mock("@/lib/pets/repository", () => ({
-  listApprovedPetsForSearch: repositoryMocks.listApprovedPetsForSearch,
+  listApprovedPetMetadata: repositoryMocks.listApprovedPetMetadata,
 }));
 
 const approvedPet = {
@@ -28,9 +28,6 @@ const approvedPet = {
   publicAuthorEmail: "creator+public@example.com",
   createdAt: "2026-05-01T00:00:00.000Z",
   approvedAt: "2026-05-02T00:00:00.000Z",
-  downloadCount: 0,
-  installCount: 0,
-  likeCount: 0,
 };
 
 describe("GET /api/manifest", () => {
@@ -43,7 +40,7 @@ describe("GET /api/manifest", () => {
   it("returns an agent-friendly manifest for approved pets", async () => {
     vi.stubEnv("NEXT_PUBLIC_APP_URL", "https://pets.example");
     vi.stubEnv("NEXT_PUBLIC_BASE_PATH", "");
-    repositoryMocks.listApprovedPetsForSearch.mockResolvedValueOnce([approvedPet]);
+    repositoryMocks.listApprovedPetMetadata.mockResolvedValueOnce([approvedPet]);
     const { GET } = await import("@/app/api/manifest/route");
 
     const response = await GET();
@@ -95,12 +92,12 @@ describe("GET /api/manifest", () => {
         id: `pet-${index}`,
         slug: `pet-${index}`,
       }));
-      repositoryMocks.listApprovedPetsForSearch.mockResolvedValueOnce(pets);
+      repositoryMocks.listApprovedPetMetadata.mockResolvedValueOnce(pets);
       const { GET: getJson } = await import("@/app/api/manifest/route");
       const jsonResponse = await getJson();
       const jsonBody = await jsonResponse.json();
 
-      repositoryMocks.listApprovedPetsForSearch.mockResolvedValueOnce(pets);
+      repositoryMocks.listApprovedPetMetadata.mockResolvedValueOnce(pets);
       const { GET: getToon } = await import("@/app/api/manifest.toon/route");
       const toonResponse = await getToon();
       const toonBody = decode(await toonResponse.text());
