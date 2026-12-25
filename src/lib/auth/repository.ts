@@ -2,7 +2,13 @@ import { EmailAlreadyExistsError } from "@/lib/auth/errors";
 import { randomBytes } from "node:crypto";
 import type { Session } from "ydb-sdk";
 
-import { TypedValues, isYdbConfigured, withSession } from "@/lib/ydb/client";
+import {
+  ExecuteQuerySettings,
+  Types,
+  TypedValues,
+  isYdbConfigured,
+  withSession,
+} from "@/lib/ydb/client";
 import { rowsFromResult, textAt } from "@/lib/ydb/result";
 import { TABLES } from "@/lib/ydb/schema";
 import { withSdkManagedTransaction } from "@/lib/ydb/transaction";
@@ -65,6 +71,8 @@ export type PublicUserReference = Pick<
 const PROFILE_SLUG_PATTERN = /^[a-z0-9](?:[a-z0-9-]{1,38}[a-z0-9])$/;
 const SESSION_TTL_DAYS = 30;
 const PROFILE_SLUG_CREATE_ATTEMPTS = 100;
+// One row per primary key keeps each lookup within the ExecuteDataQuery row limit.
+const PROFILE_LOOKUP_BATCH_SIZE = 1000;
 const RESERVED_PROFILE_SLUGS = new Set([
   "about",
   "admin",
@@ -241,46 +249,45 @@ export async function listPublicUserProfilesByIds(
   );
   if (uniqueUserIds.length === 0) return new Map();
 
-  const declarations = uniqueUserIds
-    .map((_, index) => `DECLARE $user${index} AS Utf8;`)
-    .join("\n");
-  const predicate = uniqueUserIds
-    .map((_, index) => `user_id = $user${index}`)
-    .join(" OR ");
-  const params = Object.fromEntries(
-    uniqueUserIds.map((userId, index) => [
-      `$user${index}`,
-      TypedValues.utf8(userId),
-    ]),
-  );
-
-  const result = await withSession((session) =>
-    session.executeQuery(
-      `
-${declarations}
+  const query = `
+DECLARE $user_ids AS List<Utf8>;
 DECLARE $status AS Utf8;
-SELECT ${userColumns()}
+SELECT user_id, display_name, profile_slug, avatar_id
 FROM ${TABLES.users}
-WHERE status = $status AND (${predicate});
-      `,
-      {
-        ...params,
-        $status: TypedValues.utf8("active"),
-      },
-    ),
-  );
+WHERE user_id IN $user_ids AND status = $status;
+  `;
 
-  const profiles = new Map<string, PublicUserReference>();
-  for (const user of rowsFromResult(result).map(parseUserRow)) {
-    if (!user.profileSlug) continue;
-    profiles.set(user.userId, {
-      userId: user.userId,
-      displayName: user.displayName,
-      profileSlug: user.profileSlug,
-      avatarUrl: avatarUrlFromId(user.avatarId),
-    });
-  }
-  return profiles;
+  return withSession(async (session) => {
+    const profiles = new Map<string, PublicUserReference>();
+    for (let offset = 0; offset < uniqueUserIds.length; offset += PROFILE_LOOKUP_BATCH_SIZE) {
+      const batch = uniqueUserIds.slice(offset, offset + PROFILE_LOOKUP_BATCH_SIZE);
+      const result = await session.executeQuery(
+        query,
+        {
+          $user_ids: TypedValues.list(Types.UTF8, batch),
+          $status: TypedValues.utf8("active"),
+        },
+        undefined,
+        new ExecuteQuerySettings().withKeepInCache(true),
+      );
+      if (result.resultSets?.length !== 1 || result.resultSets[0].truncated) {
+        throw new Error("Incomplete public profile batch");
+      }
+
+      for (const row of rowsFromResult(result)) {
+        const profileSlug = textAt(row, 2);
+        if (!profileSlug) continue;
+        const userId = textAt(row, 0);
+        profiles.set(userId, {
+          userId,
+          displayName: textAt(row, 1),
+          profileSlug,
+          avatarUrl: avatarUrlFromId(textAt(row, 3)),
+        });
+      }
+    }
+    return profiles;
+  });
 }
 
 export async function createUser(input: {
