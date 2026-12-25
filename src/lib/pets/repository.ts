@@ -1,3 +1,5 @@
+import type { Session } from "ydb-sdk";
+
 import { withSerializableTransaction } from "@/lib/ydb/transaction";
 import { findAvailablePublicPetSlug } from "@/lib/pets/public-slug-allocation";
 import type { YdbQueryExecutor } from "@/lib/ydb/client";
@@ -50,6 +52,8 @@ const EMPTY_METRICS: PetMetrics = {
   likeCount: 0,
 };
 const PET_STATUS_WRITE_MAX_ATTEMPTS = 3;
+// ExecuteDataQuery can truncate a result at 1,000 rows. pet_slug is the primary key.
+const METRICS_BATCH_SIZE = 1000;
 
 type PetRow = {
   slug: string;
@@ -125,11 +129,11 @@ ORDER BY created_at DESC, slug ASC${limitClause ? `\n${limitClause}` : ""};
 export async function listApprovedPets(
   filters: PetFilters = {},
 ): Promise<PublicPet[]> {
-  return listApprovedPetsWithQuery(filters, approvedPetsNewestQuery());
+  return listApprovedPetsWithQuery(filters, "newest");
 }
 
 export async function listApprovedPetsForSearch(): Promise<PublicPet[]> {
-  return listApprovedPetsWithQuery({}, approvedPetsCatalogQuery());
+  return listApprovedPetsWithQuery({}, "catalog");
 }
 
 export async function listApprovedPetSitemapEntries(
@@ -164,21 +168,7 @@ ORDER BY created_at DESC, slug ASC;
       return rowsFromResult(await session.executeQuery(query, parameters));
     }
 
-    // Table ExecuteDataQuery can silently cap its result. A scan streams the full list.
-    // Keep accumulation inside the session attempt so a retry cannot reuse partial rows.
-    const collected: ReturnType<typeof rowsFromResult> = [];
-    let incomplete = false;
-    await session.streamExecuteScanQuery(query, (part) => {
-      if (incomplete) return;
-      const chunk = rowsFromResult({ resultSets: [part.resultSet] });
-      if (part.resultSet?.truncated || collected.length + chunk.length > 50_000) {
-        incomplete = true;
-        return;
-      }
-      collected.push(...chunk);
-    }, parameters);
-    if (incomplete) throw new Error("Incomplete image sitemap result");
-    return collected;
+    return streamApprovedRows(session, query, parameters, 50_000);
   });
 
   return rows.map((row) => ({
@@ -256,9 +246,31 @@ WHERE status = $status;
   return row ? uintAt(row, 0) : 0;
 }
 
+async function streamApprovedRows(
+  session: Session,
+  query: string,
+  parameters: Parameters<Session["executeQuery"]>[1],
+  maxRows = Infinity,
+) {
+  // Keep the accumulator inside the session attempt so retries start clean.
+  const rows: ReturnType<typeof rowsFromResult> = [];
+  let incomplete = false;
+  await session.streamExecuteScanQuery(query, (part) => {
+    if (incomplete || !part.resultSet) return;
+    const chunk = rowsFromResult({ resultSets: [part.resultSet] });
+    if (part.resultSet.truncated || rows.length + chunk.length > maxRows) {
+      incomplete = true;
+      return;
+    }
+    rows.push(...chunk);
+  }, parameters);
+  if (incomplete) throw new Error("Incomplete approved pet stream");
+  return rows;
+}
+
 async function listApprovedPetsWithQuery(
   filters: PetFilters,
-  query: string,
+  scope: "newest" | "catalog",
 ): Promise<PublicPet[]> {
   if (isMockPetsDataSource()) {
     return listMockPets(filters, "approved");
@@ -266,15 +278,21 @@ async function listApprovedPetsWithQuery(
 
   if (!isYdbConfigured()) return [];
 
-  const result = await withSession((session) =>
-    session.executeQuery(
-      query,
-      { $status: TypedValues.utf8("approved") },
-    ),
-  );
+  const catalog = await withSession(async (session) => {
+    const parameters = { $status: TypedValues.utf8("approved") };
+    if (scope === "catalog") {
+      return streamApprovedRows(session, approvedPetsCatalogQuery(), parameters);
+    }
+
+    const result = await session.executeQuery(approvedPetsNewestQuery(), parameters);
+    if (result.resultSets?.length !== 1 || result.resultSets[0].truncated) {
+      throw new Error("Incomplete newest pets result");
+    }
+    return rowsFromResult(result);
+  });
 
   const normalizedFilters = normalizeGalleryFilters(filters);
-  const rows = rowsFromResult(result)
+  const rows = catalog
     .map(parsePetRow)
     .filter((pet) => matchesGalleryFilters(pet, normalizedFilters));
   const metricsBySlug = await getMetricsBySlugs(rows.map((row) => row.slug));
@@ -1087,30 +1105,36 @@ async function getMetricsBySlugs(slugs: string[]): Promise<Map<string, PetMetric
   if (!isYdbConfigured() || slugs.length === 0) return new Map();
 
   const uniqueSlugs = Array.from(new Set(slugs));
-
-  const result = await withSession((session) =>
-    session.executeQuery(
-      `
+  const query = `
 DECLARE $slugs AS List<Utf8>;
 SELECT pet_slug, download_count, install_count, like_count
 FROM ${TABLES.metrics}
 WHERE pet_slug IN $slugs;
-      `,
-      { $slugs: TypedValues.list(Types.UTF8, uniqueSlugs) },
-      undefined,
-      new ExecuteQuerySettings().withKeepInCache(true),
-    ),
-  );
+  `;
 
-  const metrics = new Map<string, PetMetrics>();
-  for (const row of rowsFromResult(result)) {
-    metrics.set(textAt(row, 0), {
-      downloadCount: uintAt(row, 1),
-      installCount: uintAt(row, 2),
-      likeCount: uintAt(row, 3),
-    });
-  }
-  return metrics;
+  return withSession(async (session) => {
+    const metrics = new Map<string, PetMetrics>();
+    for (let offset = 0; offset < uniqueSlugs.length; offset += METRICS_BATCH_SIZE) {
+      const batch = uniqueSlugs.slice(offset, offset + METRICS_BATCH_SIZE);
+      const result = await session.executeQuery(
+        query,
+        { $slugs: TypedValues.list(Types.UTF8, batch) },
+        undefined,
+        new ExecuteQuerySettings().withKeepInCache(true),
+      );
+      if (result.resultSets?.length !== 1 || result.resultSets[0].truncated) {
+        throw new Error("Incomplete pet metrics batch");
+      }
+      for (const row of rowsFromResult(result)) {
+        metrics.set(textAt(row, 0), {
+          downloadCount: uintAt(row, 1),
+          installCount: uintAt(row, 2),
+          likeCount: uintAt(row, 3),
+        });
+      }
+    }
+    return metrics;
+  });
 }
 
 async function insertReview(input: {
