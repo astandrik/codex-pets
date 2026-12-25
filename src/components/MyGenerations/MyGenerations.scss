@@ -69,19 +69,24 @@
   &__thumbnail-frame { width: var(--frame-width); aspect-ratio: 192 / 208; overflow: hidden; }
   &__thumbnail-atlas { display: block; width: calc(var(--frame-width) * 8); height: auto; max-width: none; image-rendering: pixelated; }
   &__item &__expiry { margin-top: auto; color: var(--g-color-text-secondary); }
-  &__actions { display: grid; gap: var(--g-spacing-2); width: 100%; min-width: 0; }
-  &__actions .g-button, &__history-trigger {
+  &__statuses, &__actions { display: flex; flex-wrap: wrap; gap: var(--g-spacing-2); width: 100%; min-width: 0; }
+  &__actions > * { flex: 1 1 100%; }
+  &__actions_quick &__open, &__actions_quick &__history-trigger {
+    flex-basis: 110px;
+    --g-button-padding: var(--g-spacing-1);
+  }
+  &__actions .g-button {
     height: auto;
     min-height: 44px;
     max-width: 100%;
     min-width: 0;
     line-height: 20px;
-    padding-block: 12px;
+    padding-block: var(--g-spacing-1);
     align-items: center;
     white-space: normal;
   }
-  &__actions .g-button__text, &__history-trigger .g-button__text { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
-  &__history-trigger { align-self: stretch; }
+  &__actions .g-button__text { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+  &__actions [role="alert"] { color: var(--g-color-text-danger); min-width: 0; }
   &__toolbar, &__filter, &__submission { display: flex; align-items: center; flex-wrap: wrap; gap: var(--g-spacing-3); min-width: 0; }
   &__filter { min-height: 44px; cursor: pointer; }
   &__filter input { width: 18px; height: 18px; accent-color: var(--g-color-base-brand); }

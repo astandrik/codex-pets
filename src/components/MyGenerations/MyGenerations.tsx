@@ -6,6 +6,7 @@ import {Button,Dialog,Label,Text} from "@gravity-ui/uikit";
 import {withBasePath} from "@/lib/base-path";
 import {HISTORY_PREFIX,HISTORY_FAMILY_LIMIT,SUBMISSION_HISTORY_PREFIX,SUBMISSION_HISTORY_EVENT,parseSubmissionNotice,readSubmissionHistoryEvent,isGenerationHistoryKey,rememberGenerationVersion,rememberGenerationSubmission,historyParent,parseHistoryGeneration,readGenerationHistory,readGenerationHistoryForReconciliation,pruneGenerationHistory,type GenerationHistoryEntry} from "@/lib/pets/generation/history";
 import {GenerationThumbnail} from "./GenerationThumbnail";
+import {GenerationQuickAction, type ApplyActionStatus} from "./GenerationQuickAction";
 import {cachedHistoryStatus,cacheHistoryStatus,cacheHistorySubmission,historyStatusFresh,statusObservationFresh,HISTORY_STATUS_FRESH_MS,pruneHistoryStatuses,type HistoryStatus} from "./history-status-cache";
 import {animationRepairProgressText} from "@/lib/pets/generation/animation-repair-progress";
 import {groupGenerationVersions,versionTime} from "@/lib/pets/generation/history-families";
@@ -69,6 +70,7 @@ function BrowserGenerations({refresh,onRefresh}:{refresh:Refresh;onRefresh:()=>v
   const [announcement,setAnnouncement] = useState('');
   const filterRef = useRef<HTMLInputElement>(null);
   const refreshRef = useRef<HTMLButtonElement>(null);
+  const applyActionStatus = useRef<ApplyActionStatus>(()=>{});
   const listRef = useRef<HTMLUListElement>(null);
   const historyBodyRef = useRef<HTMLDivElement>(null);
   const historyHeadingRef = useRef<HTMLHeadingElement>(null);
@@ -189,8 +191,9 @@ function BrowserGenerations({refresh,onRefresh}:{refresh:Refresh;onRefresh:()=>v
       captureUi();
       setView(current=>current.refresh===refresh?{...current,rows:rowsFrom(history,cache)}:current);
     };
-    const update=(entry:GenerationHistoryEntry,result:Result)=>{
-      if(disposed)return;
+    const update=(entry:GenerationHistoryEntry,result:Result,source:"poll"|"action"="poll")=>{
+      // An action receipt can supersede an in-flight status read for this version.
+      if(disposed || (source==="poll" && !cache.get(entry.generationId)?.checking))return;
       if(result.generation){
         const deadline=Math.min(entry.expiresAt,Date.parse(result.generation.expiresAt));
         if(result.generation.submission&&deadline<=Date.now()){
@@ -216,7 +219,26 @@ function BrowserGenerations({refresh,onRefresh}:{refresh:Refresh;onRefresh:()=>v
     const onSubmissionStorage = (event:StorageEvent) => receiveSubmission(readSubmissionHistoryEvent(event.key,event.newValue));
     window.addEventListener(SUBMISSION_HISTORY_EVENT,onSubmission);
     window.addEventListener('storage',onSubmissionStorage);
+    applyActionStatus.current=(id,result)=>{
+      const entry=history.entries.find(entry=>entry.generationId===id);
+      if(!entry || disposed)return;
+      if("generation" in result && cache.get(id)?.generation?.status!=="awaiting_confirmation")return;
+      update(entry,{...result,failedReads:0},"action");
+      if(!round)schedulePoll();
+    };
     const forceRefresh=refresh.force;
+    let scheduledAt=Infinity;
+    function schedulePoll(){
+      const updated=rowsFrom(history,cache);
+      const current=Date.now();const nextExpiry=Math.min(...updated.filter(row=>row.expiresAt>current).map(row=>row.expiresAt-current));
+      const polling=updated.some(row=>row.expiresAt>current&&needsStatusRead(row));
+      const nextSubmissionCheck=Math.min(...updated.filter(refreshableSubmission).map(row=>Math.max(1,(row.checkedAt??0)+HISTORY_STATUS_FRESH_MS-current)));
+      const nextCheck=Math.min(polling?5000:Infinity,Math.max(1,nextExpiry+1),nextSubmissionCheck);
+      if(current+nextCheck>=scheduledAt)return;
+      if(timer)clearTimeout(timer);
+      scheduledAt=current+nextCheck;
+      timer=setTimeout(()=>{scheduledAt=Infinity;void poll();},nextCheck);
+    }
     async function poll(){
       if(disposed||document.hidden)return;
       const now=Date.now();round=new AbortController();const controller=round;
@@ -229,6 +251,7 @@ function BrowserGenerations({refresh,onRefresh}:{refresh:Refresh;onRefresh:()=>v
       for(let start=0;start<pending.length&&!disposed;start+=3){
           await Promise.all(pending.slice(start,start+3).map(async entry=>{
             const previous=cache.get(entry.generationId);
+            if(!previous?.checking)return;
             const requestController=new AbortController();
             const abort=()=>requestController.abort();
             controller.signal.addEventListener("abort",abort,{once:true});
@@ -252,12 +275,9 @@ function BrowserGenerations({refresh,onRefresh}:{refresh:Refresh;onRefresh:()=>v
         }
       if(disposed)return;
       pruneGenerationHistory();
-      const updated=rowsFrom(history,cache);publishRows();
-      const current=Date.now();const nextExpiry=Math.min(...updated.filter(row=>row.expiresAt>current).map(row=>row.expiresAt-current));
-      const polling=updated.some(row=>row.expiresAt>current&&needsStatusRead(row));
-      const nextSubmissionCheck=Math.min(...updated.filter(refreshableSubmission).map(row=>Math.max(1,(row.checkedAt??0)+HISTORY_STATUS_FRESH_MS-current)));
-      const nextCheck=Math.min(polling?5000:Infinity,Math.max(1,nextExpiry+1),nextSubmissionCheck);
-      if(Number.isFinite(nextCheck))timer=setTimeout(()=>{void poll();},nextCheck);
+      round=undefined;
+      publishRows();
+      schedulePoll();
     }
     if(history.available&&history.entries.some(entry=>entry.expiresAt>Date.now()))void poll();
     return()=>{disposed=true;round?.abort();if(timer)clearTimeout(timer);window.removeEventListener(SUBMISSION_HISTORY_EVENT,onSubmission);window.removeEventListener('storage',onSubmissionStorage);};
@@ -267,12 +287,15 @@ function BrowserGenerations({refresh,onRefresh}:{refresh:Refresh;onRefresh:()=>v
     <div className="my-generations__toolbar">
       <Button ref={refreshRef} view="outlined" onClick={onRefresh}>Refresh statuses</Button>
       {history.available&&rows.length>0&&<label className="my-generations__filter"><input ref={filterRef} type="checkbox" checked={readyOnly} onChange={event=>{recheckFocus.current=null;setAnnouncement('');setReadyOnly(event.target.checked);}}/>Готовы к отправке</label>}
+      {families.some(family=>hasQuickAction(family.versions[0]))&&<Text variant="body-1" color="secondary">
+        Быстрый запуск использует стандартные движения. Адрес для галереи подбирается по имени питомца.
+      </Text>}
     </div>
     <p className="my-generations__announcement" role="status" aria-live="polite">{announcement}</p>
     {!history.available?<p role="alert">Browser storage is unavailable. Keep the private link shown after generation to open your pet.</p>:!rows.length?<p>No generations saved in this browser yet. <a href={withBasePath("/generate")}>Generate a pet</a> to start.</p>:<>
       {readyOnly&&!visibleIds.length&&<p>Нет готовых текущих версий, ожидающих отправки.</p>}
       <ul ref={listRef} className="my-generations__list">
-        {families.map(family=><FamilyRow key={family.familyId} familyId={family.familyId} versions={family.versions} refreshKey={refresh.imageRetry} hidden={!visibleIds.includes(family.familyId)} now={clock} onHistory={openHistory}/>)}
+        {families.map(family=><FamilyRow key={family.familyId} familyId={family.familyId} versions={family.versions} refreshKey={refresh.imageRetry} hidden={!visibleIds.includes(family.familyId)} now={clock} onHistory={openHistory} onStatus={(id,result)=>applyActionStatus.current(id,result)}/>)}
       </ul>
     </>}
     <Dialog open={historyOpen&&Boolean(selectedFamily)} onClose={closeHistory} returnFocus={historyReturnRef} initialFocus={historyHeadingRef} disableBodyScrollLock={!historyOpen} contentOverflow="auto" className="my-generations-history" modalClassName="my-generations-history-modal" aria-labelledby={historyTitleId} onTransitionInComplete={()=>{
@@ -300,33 +323,49 @@ function BrowserGenerations({refresh,onRefresh}:{refresh:Refresh;onRefresh:()=>v
 const VERSION_LABELS={initial:"Исходная генерация","base-refinement":"Изменение персонажа","base-retry":"Повтор создания персонажа",continuation:"Исправление анимаций","animation-revision":"Новая версия анимаций"};
 function available(row:Row){return !row.expired&&!row.unavailable;}
 function acceptedReady(row:Row){return available(row)&&row.generation?.status==="completed"&&(!row.generation.animationRevision||row.generation.animationRevision.acceptedAt!==undefined);}
+function hasQuickAction(row:Row){
+  if(!available(row)||row.submission)return false;
+  return row.generation?.status==="awaiting_confirmation" || (acceptedReady(row)&&Boolean(row.generation?.pet));
+}
 function openLabel(row:Row){return row.generation?.animationRevision&&row.generation.animationRevision.acceptedAt===undefined?"Review version":acceptedReady(row)?"Open pet":"Open generation";}
-function FamilyRow({familyId,versions,refreshKey,hidden,now,onHistory}:{familyId:string;versions:Row[];refreshKey:number;hidden:boolean;now:number;onHistory:(id:string,trigger:HTMLElement)=>void}){
+function FamilyRow({familyId,versions,refreshKey,hidden,now,onHistory,onStatus}:{familyId:string;versions:Row[];refreshKey:number;hidden:boolean;now:number;onHistory:(id:string,trigger:HTMLElement)=>void;onStatus:ApplyActionStatus}){
   const row=versions[0];
+  const [loadedImage,setLoadedImage]=useState<string>();
   const [thumbnailFailures,setThumbnailFailures]=useState<{refreshKey:number;ids:string[]}>({refreshKey,ids:[]});
   if(thumbnailFailures.refreshKey!==refreshKey)setThumbnailFailures({refreshKey,ids:[]});
   const ready=versions.find(acceptedReady);
   const image=versions.find(version=>!thumbnailFailures.ids.includes(version.generationId)&&available(version)&&(version.generation?.baseUrl||version.generation?.status==="completed"));
+  const quickAction=hasQuickAction(row);
+  const currentImage=image?.generationId===row.generationId;
+  const canRun=()=>!hidden && currentImage && (row.generation?.status==="awaiting_confirmation"
+    ? loadedImage===row.generationId && !row.checking && row.failedReads===0
+    : readyToSubmit(row));
   const name=versions.find(version=>version.generation?.pet?.displayName)?.generation?.pet?.displayName??"Pet generation";
   const otherActive=versions.slice(1).filter(version=>available(version)&&version.generation&&live(version)).length;
   return <li className="my-generations__item" data-history-version={row.generationId} data-family-id={familyId} hidden={hidden}>
     <div className="my-generations__identity">
-      <GenerationThumbnail generationId={image?.generationId??row.generationId} generation={image?.generation} expired={!image} refreshKey={refreshKey} onUnavailable={()=>{if(image)setThumbnailFailures(current=>current.ids.includes(image.generationId)?current:{...current,ids:[...current.ids,image.generationId]});}}/>
+      <GenerationThumbnail generationId={image?.generationId??row.generationId} generation={image?.generation} expired={!image} refreshKey={refreshKey}
+        onReady={()=>setLoadedImage(image?.generationId)}
+        onUnavailable={()=>{setLoadedImage(undefined);if(image)setThumbnailFailures(current=>current.ids.includes(image.generationId)?current:{...current,ids:[...current.ids,image.generationId]});}}/>
       <div className="my-generations__heading"><Text variant="subheader-2" as="h2">{name}</Text></div>
     </div>
-    <Label theme={statusTheme(row,!available(row))}>{statusLabel(row,!available(row))}</Label>
-    <SubmissionStatus row={row}/>
+    <div className="my-generations__statuses">
+      <Label theme={statusTheme(row,!available(row))}>{statusLabel(row,!available(row))}</Label>
+      <SubmissionStatus row={row}/>
+    </div>
     {!row.submission && versions.slice(1).some(version=>version.submission) && <p>Ранее отправлена другая версия</p>}
 
     {available(row)&&row.generation&&live(row)&&<p role="status">{animationRepairProgressText(row.generation.animationRepair)??`${row.generation.progress.completedSteps} / ${row.generation.progress.totalSteps} steps completed`}</p>}
     {otherActive>0&&<p>Других версий в работе: {otherActive}</p>}
     {row.failedReads>0&&available(row)&&<p role="status">Could not refresh the status. Your task is unchanged; refresh statuses or open its page.</p>}
+    {quickAction&&!currentImage&&<p role="status">Не удалось показать текущую версию. Откройте её для проверки.</p>}
     <p className="my-generations__expiry">{available(row)?remainingTime(row.expiresAt,now):"The temporary result is no longer available."}</p>
-    <div className="my-generations__actions">
-      {available(row)&&<Button component={HistoryNavigationLink} prefetch={false} view={acceptedReady(row)?"action":"outlined"} href={`/generated/${row.generationId}`}>{openLabel(row)}</Button>}
+    <div className={quickAction?"my-generations__actions my-generations__actions_quick":"my-generations__actions"}>
+      {quickAction&&row.generation&&<GenerationQuickAction key={row.generationId} generation={row.generation} expiresAt={row.expiresAt} canRun={canRun} onStatus={onStatus}/>}
+      {available(row)&&<Button className="my-generations__open" component={HistoryNavigationLink} prefetch={false} view={acceptedReady(row)&&!quickAction?"action":"outlined"} href={`/generated/${row.generationId}`}>{openLabel(row)}</Button>}
+      <Button view="flat" className="my-generations__history-trigger" data-generation-id={row.generationId} aria-haspopup="dialog" onClick={event=>onHistory(row.generationId,event.currentTarget)}>{versions.length>1?`История версий · ${versions.length}`:'Даты и детали'}</Button>
       {ready&&ready.generationId!==row.generationId&&<Button className="my-generations__previous" component={HistoryNavigationLink} prefetch={false} view="outlined" href={`/generated/${ready.generationId}`}>Открыть предыдущий готовый результат</Button>}
     </div>
-    <Button view="flat" className="my-generations__history-trigger" data-generation-id={row.generationId} aria-haspopup="dialog" onClick={event=>onHistory(row.generationId,event.currentTarget)}>{versions.length>1?`История версий · ${versions.length}`:'Даты и детали'}</Button>
   </li>;
 }
 

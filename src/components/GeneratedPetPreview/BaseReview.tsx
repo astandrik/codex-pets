@@ -3,6 +3,7 @@
 import {useEffect, useRef, useState} from "react";
 import {Button, TextArea} from "@gravity-ui/uikit";
 import {withBasePath} from "@/lib/base-path";
+import {confirmGeneration} from "@/lib/pets/generation/browser-actions";
 import {BaseRefinement} from "./BaseRefinement";
 import {startNewGeneration} from "@/components/PetGenerationForm/request";
 
@@ -34,29 +35,17 @@ export function BaseReview({generationId, expiresAt, disabled, animationHintsEna
     const input = submittedPrompt ?? (animationHintsEnabled ? animationPrompt.replace(/\r\n?/g, "\n").trim() : "");
     setSubmittedPrompt(input); onAnimationPromptIntent?.(input);
     try {
-      const response = await fetch(withBasePath(`/api/pet-generations/${generationId}/confirm`), {method: "POST", ...(input ? {headers: {"Content-Type": "application/json"}, body: JSON.stringify({animationPrompt: input})} : {}), cache: "no-store", signal: request.signal});
+      const response = await confirmGeneration(generationId, input, request.signal);
       if (request.signal.aborted) return;
       if (!response.ok) {
         if (response.status === 404 || response.status === 410) {setExpired(true); return;}
-        const failure: unknown = await response.json();
-        if (request.signal.aborted) return;
-        const code = failure && typeof failure === "object" && "code" in failure ? failure.code : undefined;
+        const {code} = response;
         if (first && typeof code === "string" && ["queue_full", "budget_exhausted", "generation_disabled", "generation_paused", "animation_hints_disabled", "saved_stage_unavailable", "invalid_argument", "body_too_large"].includes(code)) setSubmittedPrompt(null);
         setError(code === "animation_hints_disabled" ? "Пожелания пока недоступны. Очистите поле, чтобы запустить стандартные анимации." : response.status === 429 ? "Animations could not be queued yet. Your character is saved; try confirming again later." :
           "Could not confirm the animation request. Try again or reload this page; your character will not be generated twice.");
         return;
       }
-      const body: unknown = await response.json();
-      if (request.signal.aborted) return;
-      const generation = body && typeof body === "object" && "generation" in body ? body.generation : null;
-      if (!generation || typeof generation !== "object" || !("generationId" in generation) || generation.generationId !== generationId ||
-          !("baseConfirmed" in generation) || generation.baseConfirmed !== true || !("status" in generation) ||
-          typeof generation.status !== "string" || !["queued", "generating", "processing", "completed", "failed"].includes(generation.status)) {
-        throw new Error("invalid_confirmation_receipt");
-      }
-      const savedPrompt = "animationPrompt" in generation ? generation.animationPrompt : undefined;
-      if (savedPrompt !== undefined && (typeof savedPrompt !== "string" || savedPrompt.length > 2000)) throw new Error("invalid_confirmation_receipt");
-      const accepted = typeof savedPrompt === "string" ? savedPrompt : "";
+      const accepted = response.animationPrompt;
       const different = accepted !== input;
       setAnimationPrompt(accepted); setSubmittedPrompt(accepted); setDifferentPrompt(different);
       setConfirmed(true); onConfirmed(different);

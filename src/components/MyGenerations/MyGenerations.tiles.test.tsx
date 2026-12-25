@@ -26,12 +26,130 @@ async function render(){await act(async()=>root.render(<ThemeProvider theme='lig
 async function open(n:number){const button=trigger(n);expect(button).not.toBeNull();await act(async()=>{button.focus();button.click();});await act(async()=>vi.advanceTimersByTimeAsync(200));return button;}
 async function close(){await act(async()=>[...dialog().querySelectorAll('button')].find(b=>b.textContent==='Закрыть')!.click());await act(async()=>vi.advanceTimersByTimeAsync(400));}
 function storage(){return Object.fromEntries(Object.keys(localStorage).sort().map(k=>[k,localStorage.getItem(k)]));}
+const card=(n:number)=>element.querySelector<HTMLLIElement>(`[data-history-version="${id(n)}"]`)!;
+const quickAction=(n:number)=>card(n).querySelector<HTMLButtonElement>('.my-generations__actions button:not([data-generation-id])');
+const writes=()=>request.mock.calls.filter(([,init])=>init?.method && init.method!=='GET');
 beforeEach(()=>{
  vi.useFakeTimers();vi.setSystemTime(now);localStorage.clear();pruneHistoryStatuses([]);generations.clear();request.mockReset();
  request.mockImplementation((url:string)=>Promise.resolve({ok:true,status:200,json:async()=>({generation:generations.get(url.split('/').at(-1)!)})}));vi.stubGlobal('fetch',request);
  element=document.createElement('div');document.body.append(element);root=createRoot(element);(globalThis as {IS_REACT_ACT_ENVIRONMENT?:boolean}).IS_REACT_ACT_ENVIRONMENT=true;
 });
 afterEach(async()=>{await act(async()=>root.unmount());element.remove();vi.useRealTimers();vi.restoreAllMocks();vi.unstubAllGlobals();});
+
+it('submits the current saved revision once, records the actual address and respects the ready filter',async()=>{
+ save(1,{submission:receipt});save(2,{pet:{displayName:'Лис Фокс'},metadata:{revision:7}},1);save(3);
+ await render();
+ const filter=element.querySelector<HTMLInputElement>('input')!;
+ await act(async()=>filter.click());
+ expect(writes()).toHaveLength(0);
+ const button=quickAction(2)!;
+ expect(button?.textContent).toBe('Отправить на ревью');
+ expect(card(2).querySelector('a')?.getAttribute('href')).toBe('/generated/'+id(2));
+ let finish!:(value:Response)=>void;
+ request.mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve;}));
+ await act(async()=>{button.focus();button.click();button.click();});
+ expect(button.disabled).toBe(true);
+ expect(quickAction(3)?.disabled).toBe(false);
+ expect(writes()).toHaveLength(1);
+ const [[url,init]]=writes();
+ expect(url).toBe('/api/pet-generations/'+id(2)+'/submission');
+ expect(init.method).toBe('PUT');expect(JSON.parse(init.body)).toEqual({slug:'lis-foks',metadataRevision:7});
+ const saved={...receipt,slug:'lis-foks-2'};
+ await act(async()=>finish(Response.json({submission:saved},{status:201})));
+ expect(card(2).hidden).toBe(true);expect(document.activeElement).toBe(filter);
+ expect(card(2).textContent).toContain('Отправлен на ревью');expect(quickAction(2)).toBeNull();
+ expect(JSON.parse(localStorage.getItem(SUBMISSION_HISTORY_PREFIX+id(2))!).submission).toEqual(saved);
+ expect(card(3).hidden).toBe(false);expect(request).toHaveBeenCalledTimes(4);
+});
+
+it('confirms only the loaded current character, updates in place and resumes live polling',async()=>{
+ save(1);const base=save(2,{status:'awaiting_confirmation',pet:undefined,progress:{completedSteps:1,totalSteps:12}},1);
+ save(3,{submission:receipt});await render();
+ const button=quickAction(2)!;
+ expect(button?.textContent).toBe('Запустить анимацию');
+ expect(button.disabled).toBe(true);expect(quickAction(3)).toBeNull();
+ const image=card(2).querySelector('img')!;
+ await act(async()=>image.dispatchEvent(new Event('load')));
+ expect(button.disabled).toBe(false);
+ const queued={...base,status:'queued',baseConfirmed:true};
+ request.mockResolvedValueOnce(Response.json({generation:queued},{status:202}));
+ await act(async()=>{button.click();button.click();});
+ expect(writes()).toHaveLength(1);
+ const [[url,init]]=writes();
+ expect(url).toBe('/api/pet-generations/'+id(2)+'/confirm');expect(init.method).toBe('POST');expect(init.body).toBeUndefined();
+ expect(card(2).textContent).toContain('Queued');expect(quickAction(2)).toBeNull();
+ expect(card(2).querySelector('img')).toBe(image);
+ expect(card(2).querySelector('.my-generations__previous')?.getAttribute('href')).toBe('/generated/'+id(1));
+ generations.set(id(2),{...base,status:'generating',progress:{completedSteps:4,totalSteps:12}});
+ await act(async()=>vi.advanceTimersByTimeAsync(5000));
+ expect(card(2).textContent).toContain('4 / 12');expect(request).toHaveBeenCalledTimes(5);
+});
+
+it('never enables animation using the fallback thumbnail of an older version',async()=>{
+ save(1);save(2,{status:'awaiting_confirmation'},1);await render();
+ await act(async()=>card(2).querySelector('img')!.dispatchEvent(new Event('error')));
+ const old=card(2).querySelector('img')!;expect(old.src).toContain(id(1));
+ await act(async()=>old.dispatchEvent(new Event('load')));
+ expect(quickAction(2)?.disabled).not.toBe(false);expect(writes()).toHaveLength(0);
+});
+
+it('keeps the confirmation when an older status read finishes last',async()=>{
+ const base=save(1,{status:'awaiting_confirmation'});await render();
+ const button=quickAction(1)!;
+ await act(async()=>card(1).querySelector('img')!.dispatchEvent(new Event('load')));
+ let confirm!:(value:Response)=>void,refresh!:(value:Response)=>void;
+ request.mockImplementationOnce(()=>new Promise(resolve=>{confirm=resolve;}))
+   .mockImplementationOnce(()=>new Promise(resolve=>{refresh=resolve;}));
+ await act(async()=>{button.focus();button.click();});
+ await act(async()=>element.querySelector<HTMLButtonElement>('.my-generations__toolbar button')!.click());
+ expect(button.disabled).toBe(true);
+ await act(async()=>confirm(Response.json({generation:{...base,status:'queued',baseConfirmed:true}})));
+ expect(document.activeElement).toBe(card(1).querySelector('a'));
+ await act(async()=>refresh(Response.json({generation:base})));
+ expect(card(1).textContent).toContain('Queued');expect(quickAction(1)).toBeNull();
+ generations.set(id(1),{...base,status:'completed',progress:{completedSteps:12,totalSteps:12}});
+ await act(async()=>vi.advanceTimersByTimeAsync(5000));
+ expect(quickAction(1)?.textContent).toBe('Отправить на ревью');
+ expect(writes()).toHaveLength(1);
+});
+
+it('does not claim success on an invalid receipt and removes actions after server expiry',async()=>{
+ save(1);await render();
+ request.mockResolvedValueOnce(Response.json({submission:{...receipt,slug:'../invalid'}}));
+ await act(async()=>quickAction(1)!.click());
+ expect(card(1).querySelector('[role=alert]')).not.toBeNull();
+ expect(card(1).textContent).toContain('Не отправлен');
+ expect(localStorage.getItem(SUBMISSION_HISTORY_PREFIX+id(1))).toBeNull();
+ request.mockResolvedValueOnce(Response.json({code:'generation_expired'},{status:410}));
+ await act(async()=>quickAction(1)!.click());
+ expect(card(1).textContent).toContain('Expired');expect(quickAction(1)).toBeNull();
+ expect(card(1).querySelector('a')).toBeNull();
+});
+
+it('leaves submitted, expired, failed, unaccepted and running versions without quick actions',async()=>{
+ save(1,{submission:receipt});save(2,{status:'failed'});save(3,{animationRevision:{sourceGenerationId:id(9)}});
+ save(4,{status:'processing'});save(5,{expiresAt:new Date(now+100).toISOString()});await render();
+ await act(async()=>vi.advanceTimersByTimeAsync(101));
+ for(const n of [1,2,3,4,5])expect(quickAction(n)).toBeNull();
+ expect(writes()).toHaveLength(0);
+});
+
+it('keeps failures local, rejects wrong confirmation IDs and enables an explicit retry',async()=>{
+ const base=save(1,{status:'awaiting_confirmation'});save(2);await render();
+ await act(async()=>card(1).querySelector('img')!.dispatchEvent(new Event('load')));
+ request.mockResolvedValueOnce(Response.json({generation:{...base,generationId:id(2),status:'queued',baseConfirmed:true}}));
+ await act(async()=>quickAction(1)!.click());
+ expect(card(1).querySelector('[role=alert]')).not.toBeNull();expect(card(1).textContent).toContain('Review character');
+ expect(quickAction(1)?.disabled).toBe(false);expect(card(2).querySelector('[role=alert]')).toBeNull();
+ request.mockResolvedValueOnce(Response.json({code:'queue_full'},{status:429}));
+ await act(async()=>quickAction(1)!.click());
+ expect(card(1).querySelector('[role=alert]')?.textContent).toContain('Очередь');
+ request.mockResolvedValueOnce(Response.json({code:'metadata_conflict'},{status:409}));
+ await act(async()=>quickAction(2)!.click());
+ expect(card(2).querySelector('[role=alert]')?.textContent).toContain('изменились');
+ expect(localStorage.getItem(SUBMISSION_HISTORY_PREFIX+id(2))).toBeNull();
+ expect(writes()).toHaveLength(3);
+});
 
 it('keeps exact dates in a real dialog without reading or rewriting history on open',async()=>{
  save(1,{submission:receipt,expiresAt:new Date(now+2*3600000).toISOString(),canContinue:true});localStorage.setItem('pending-request','same-uuid-and-image');await render();

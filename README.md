@@ -12,18 +12,26 @@ Public site: https://pets.ydb-qdrant.tech/.
 ## My generations in this browser
 
 `/my-generations` lists tasks accepted here and available private results explicitly
-opened in the same browser, without signing in. Each entry stores only its private
-capability ID and saved/expiry timestamps in browser storage. Descriptions and
-images are not stored in this history. Keep browser data and private links safe;
-anyone with access to either can open the corresponding result.
+opened in the same browser, without signing in. History stores private IDs,
+timestamps, version relationships and submission receipts in browser storage.
+Descriptions and images stay out of history. Anyone with access to browser
+data or a private link can open the corresponding result.
 
 Statuses use the existing per-generation GET endpoint, with at most three reads
-at once. Live tasks refresh; ready/failed tasks stop polling. This view never
-creates, retries, cancels or publishes a task. Results still expire 24 hours after
-acceptance. History retains the latest 50 entries for seven days after expiry;
-expired entries cannot be opened. Clearing browser data removes this list, but
-does not reset quotas or cancel tasks. Earlier unknown links cannot be recovered;
-opening an existing available private link adds it to this browser's list.
+at once. Live tasks refresh automatically. Ready, unsent versions recheck their
+submission status every 30 seconds. Card actions apply to the current version.
+
+- **Запустить анимацию** confirms the displayed character and resumes the same
+  task with default movements, without using another daily attempt.
+- **Отправить на ревью** sends the saved version for moderation. The gallery
+  address uses the pet's name and gets a suffix if needed. The pet becomes
+  public only after approval.
+
+Open the full result first to customize movements, details or the address.
+Results expire 24 hours after acceptance. History retains the latest 50 pets and
+their versions for seven days after expiry. Expired entries cannot be opened.
+Clearing browser data removes this list without resetting quotas or cancelling
+tasks. Opening a saved private link adds it back while the result is available.
 
 The history, form and result pages exclude analytics and search indexing. History
 has private/no-store and no-referrer headers. There is no IP-based ownership lookup,

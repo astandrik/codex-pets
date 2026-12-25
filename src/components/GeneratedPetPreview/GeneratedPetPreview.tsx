@@ -11,6 +11,7 @@ import { toPublicUrl, withBasePath } from "@/lib/base-path";
 import { parsePublicPetSlug, suggestPublicPetSlug } from "@/lib/pets/public-slug";
 import type { PublicGeneration } from "@/lib/pets/generation/service";
 import { publicGenerationError } from "@/lib/pets/generation/public-error";
+import { submitGenerationForReview } from "@/lib/pets/generation/browser-actions";
 import {GeneratedPetMetadataEditor} from "@/components/GeneratedPetMetadataEditor/GeneratedPetMetadataEditor";
 import { notifyGenerationHistory, rememberGenerationVersion, rememberGenerationSubmission, notifyGenerationSubmission, parseGenerationSubmission } from "@/lib/pets/generation/history";
 import {RefinementRecovery} from "./BaseRefinement";
@@ -24,10 +25,6 @@ import {animationRepairProgressText} from "@/lib/pets/generation/animation-repai
 const STATUS_LABELS = { queued: "Waiting in the queue", generating: "Creating your pet", awaiting_confirmation: "Your character is ready for review", processing: "Checking and packaging your pet", completed: "Your pet is ready", failed: "Generation could not be completed" };
 type Submission = NonNullable<PublicGeneration["submission"]>;
 type SlugCheck = { slug: string; status: "checking" | "available" | "error"; available?: boolean; suggestedSlug?: string; message?: string };
-
-function readSubmission(value: unknown): Submission | null {
-  return parseGenerationSubmission(value);
-}
 
 export function GeneratedPetPreview({ generationId, previousGenerationId, animationHintsEnabled = false, animationRevisionsEnabled = false, continuationEnabled = false }: { generationId: string; previousGenerationId?: string; animationHintsEnabled?: boolean; animationRevisionsEnabled?: boolean; continuationEnabled?: boolean }) {
   return <GeneratedPetPreviewContent key={generationId} generationId={generationId} previousGenerationId={previousGenerationId} animationHintsEnabled={animationHintsEnabled} animationRevisionsEnabled={animationRevisionsEnabled} continuationEnabled={continuationEnabled} />;
@@ -170,7 +167,7 @@ function GeneratedPetPreviewContent({ generationId, previousGenerationId, animat
         }
         const result: { available: boolean; suggestedSlug: string; submission?: unknown } = await response.json();
         if (!current()) return;
-        const receipt = readSubmission(result.submission);
+        const receipt = parseGenerationSubmission(result.submission);
         if (receipt) {
           rememberSubmission(receipt);
           return;
@@ -206,17 +203,11 @@ function GeneratedPetPreviewContent({ generationId, previousGenerationId, animat
     checkSequence.current++;
     setSubmitting(true); setSubmissionError("");
     try {
-      const response = await fetch(withBasePath(`/api/pet-generations/${generationId}/submission`), {
-        method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ slug, ...(generation.metadata?{metadataRevision:generation.metadata.revision}:{}) }), cache: "no-store", signal: controller.signal,
-      });
+      const response = await submitGenerationForReview(generationId, slug, generation.metadata?.revision, controller.signal);
       if (!current()) return;
       if (!response.ok) {
-        if(response.status===409){
-          let errorBody:unknown;try{errorBody=await response.json();}catch{/* Older servers may not return JSON errors. */}
-          if(!current())return;
-          if(errorBody&&typeof errorBody==="object"&&"code"in errorBody&&errorBody.code==="metadata_conflict"){
-            setMetadataConflict(true);setSubmissionError("Name, description or tags changed in another tab. Reload the saved details before submitting.");return;
-          }
+        if(response.status===409 && response.code==="metadata_conflict"){
+          setMetadataConflict(true);setSubmissionError("Name, description or tags changed in another tab. Reload the saved details before submitting.");return;
         }
         const expired = response.status === 410 || response.status === 404;
         if (expired) setUnavailable(true);
@@ -226,11 +217,7 @@ function GeneratedPetPreviewContent({ generationId, previousGenerationId, animat
           "Could not confirm submission. Reload to check the saved description, tags and address before trying again; the same pet will not be submitted twice.");
         return;
       }
-      const result: { submission: unknown } = await response.json();
-      if (!current()) return;
-      const receipt = readSubmission(result.submission);
-      if (!receipt) throw new Error("invalid_submission_response");
-      rememberSubmission(receipt);
+      rememberSubmission(response.receipt);
       if(generation.metadata){
         try{
           const refreshed=await fetch(withBasePath(`/api/pet-generations/${generationId}`),{cache:"no-store",signal:controller.signal});
