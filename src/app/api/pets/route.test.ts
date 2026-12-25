@@ -1,5 +1,5 @@
 import { decode } from "@toon-format/toon";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPetSearchService } from "@/lib/pets/search/search-service";
 
 const searchMocks = vi.hoisted(() => ({
@@ -16,9 +16,6 @@ vi.mock("@/lib/pets/search/search-runtime", () => ({
 vi.mock("@/lib/pets/repository", () => ({
   listApprovedPetsForSearch: repositoryMocks.listApprovedPetsForSearch,
   withPetMetrics: repositoryMocks.withPetMetrics,
-}));
-vi.mock("next/cache", () => ({
-  unstable_cache: (callback: unknown) => callback,
 }));
 
 const approvedPet = {
@@ -85,9 +82,90 @@ describe("GET /api/pets", () => {
     vi.clearAllMocks();
     vi.resetModules();
     vi.unstubAllEnvs();
+    vi.stubGlobal(Symbol.for("codex-pets.approved-catalog"), undefined);
     repositoryMocks.listApprovedPetsForSearch.mockResolvedValue([approvedPet]);
     repositoryMocks.withPetMetrics.mockImplementation(async pets => pets);
     searchMocks.searchApprovedPets.mockResolvedValue({ pets: [], total: 0 });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("refreshes JSON and TOON together when the approved snapshot grows past the Next.js cache limit", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const { getApprovedPetsCatalogSnapshot } = await import("@/lib/pets/catalog-snapshot-server");
+    const catalog = Array.from({ length: 2_706 }, (_, i) => ({
+      ...approvedPet, id: `id-${i + 1}`, slug: `pet-${i + 1}`, description: "x".repeat(220),
+    }));
+    repositoryMocks.listApprovedPetsForSearch.mockResolvedValueOnce(catalog.slice(0, 2_106));
+    const initial = await getApprovedPetsCatalogSnapshot();
+    // Next.js stores the JSON body inside a second serialized cache entry.
+    const storedSize = (value: unknown) => JSON.stringify({ body: JSON.stringify(value) }).length;
+    expect(storedSize(initial)).toBeLessThan(2 * 1024 * 1024);
+    expect(storedSize({ pets: catalog })).toBeGreaterThan(2 * 1024 * 1024);
+    repositoryMocks.listApprovedPetsForSearch.mockResolvedValue(catalog);
+    const { GET } = await import("@/app/api/pets/route");
+    const { GET: getToon } = await import("@/app/api/pets.toon/route");
+    const header = "X-Codex-Pets-Catalog-Snapshot";
+    const request = (version: string, suffix = "") => new Request(
+      `https://pets.example/api/pets${suffix}?page=2706&pageSize=1`,
+      { headers: { [header]: version } },
+    );
+
+    vi.advanceTimersByTime(59_999);
+    expect(await (await GET(request(initial.version))).json()).toMatchObject({
+      pets: [], pagination: { totalItems: 2_106 },
+    });
+    vi.advanceTimersByTime(1);
+    const stale = await GET(request(initial.version));
+    expect(stale.status).toBe(409);
+    const version = stale.headers.get(header);
+    expect.assert(version);
+    expect(version).not.toBe(initial.version);
+    const json = await (await GET(request(version))).json();
+    const toon = decode(await (await getToon(request(version, ".toon"))).text());
+    expect(json).toMatchObject({ pets: [{ slug: "pet-2706" }], pagination: { totalItems: 2_706 } });
+    expect(toon).toEqual(json);
+    expect(json.pets[0]).not.toHaveProperty("contactEmail");
+    expect(repositoryMocks.listApprovedPetsForSearch).toHaveBeenCalledTimes(2);
+    expect(repositoryMocks.withPetMetrics).not.toHaveBeenCalled();
+  });
+
+  it("refreshes counters without changing the catalog version or mutating the previous snapshot", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const { getApprovedPetsCatalogSnapshot } = await import("@/lib/pets/catalog-snapshot-server");
+    const original = await getApprovedPetsCatalogSnapshot();
+    repositoryMocks.listApprovedPetsForSearch.mockResolvedValueOnce([{ ...approvedPet, downloadCount: 42 }]);
+    vi.advanceTimersByTime(60_000);
+    const { GET } = await import("@/app/api/pets/route");
+    const response = await GET(new Request("https://pets.example/api/pets?page=1", {
+      headers: { "X-Codex-Pets-Catalog-Snapshot": original.version },
+    }));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ pets: [{ downloadCount: 42 }] });
+    expect(original.pets[0].downloadCount).toBe(0);
+    expect(repositoryMocks.listApprovedPetsForSearch).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects a stale snapshot after an owner edit with the same catalog size", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const { getApprovedPetsCatalogSnapshot } = await import("@/lib/pets/catalog-snapshot-server");
+    const original = await getApprovedPetsCatalogSnapshot();
+    repositoryMocks.listApprovedPetsForSearch.mockResolvedValueOnce([{ ...approvedPet, ownerName: "Updated" }]);
+    vi.advanceTimersByTime(60_000);
+    const updated = await getApprovedPetsCatalogSnapshot();
+    expect(updated.version).not.toBe(original.version);
+    expect(updated.pets[0].ownerName).toBe("Updated");
+
+    const { GET } = await import("@/app/api/pets/route");
+    const response = await GET(new Request("https://pets.example/api/pets?page=1", {
+      headers: { "X-Codex-Pets-Catalog-Snapshot": original.version },
+    }));
+    expect(response.status).toBe(409);
+    expect(response.headers.get("X-Codex-Pets-Catalog-Snapshot")).toBe(updated.version);
+    expect(repositoryMocks.listApprovedPetsForSearch).toHaveBeenCalledTimes(2);
   });
 
   it("adds counters to the selected results before serializing public fields", async () => {
