@@ -1,3 +1,4 @@
+import { readSlugPages } from "@/lib/pets/read-slug-pages";
 import { isYdbConfigured, TypedValues, withSession } from "@/lib/ydb/client";
 import { rowsFromResult, textAt } from "@/lib/ydb/result";
 import { TABLES } from "@/lib/ydb/schema";
@@ -59,20 +60,21 @@ LIMIT 1;
     annotationRevision: string,
   ): Promise<StoredRelatedPetAnnotation[]> {
     if (!dependencies.isConfigured()) return [];
-    const result = await dependencies.execute(
+    const rows = await readSlugPages(
+      dependencies,
       `
 DECLARE $annotation_revision AS Utf8;
 
 SELECT pet_slug, source_hash, proposal_revision, proposal_input_hash,
        proposal_hash, proposal_json, annotation_json, annotation_text, updated_at
 FROM ${TABLES.relatedAnnotations}
-WHERE annotation_revision = $annotation_revision;
+WHERE annotation_revision = $annotation_revision
       `,
       {
         $annotation_revision: dependencies.values.utf8(annotationRevision),
       },
     );
-    return rowsFromResult(result).map(annotationFromRow);
+    return rows.map(annotationFromRow);
   }
 
   async function upsert(input: {

@@ -1,3 +1,4 @@
+import { readSlugPages } from "@/lib/pets/read-slug-pages";
 import { isYdbConfigured, TypedValues, withSession } from "@/lib/ydb/client";
 import { rowsFromResult, textAt } from "@/lib/ydb/result";
 import { TABLES } from "@/lib/ydb/schema";
@@ -66,20 +67,21 @@ LIMIT 1;
   ): Promise<StoredPetSearchCaption[]> {
     if (!dependencies.isConfigured()) return [];
 
-    const result = await dependencies.execute(
+    const rows = await readSlugPages(
+      dependencies,
       `
 DECLARE $caption_revision AS Utf8;
 
 SELECT pet_slug, source_hash, caption_json, caption_text, updated_at
 FROM ${TABLES.searchCaptions}
-WHERE caption_revision = $caption_revision;
+WHERE caption_revision = $caption_revision
       `,
       {
         $caption_revision: dependencies.values.utf8(captionRevision),
       },
     );
 
-    return rowsFromResult(result).map(captionFromRow);
+    return rows.map(captionFromRow);
   }
 
   async function upsert(input: {

@@ -1,4 +1,5 @@
-import { rowsFromResult, textAt } from "@/lib/ydb/result";
+import { readSlugPages } from "@/lib/pets/read-slug-pages";
+import { textAt } from "@/lib/ydb/result";
 import { TABLES } from "@/lib/ydb/schema";
 
 type AdditionalMetadataScope = {
@@ -20,10 +21,10 @@ export async function getAdditionalMetadataInputRevisions(
     const fingerprints: string[] = [];
     for (const revision of [...new Set(revisions)].toSorted()) {
       if (!revision.trim()) throw new Error("metadata_revision_missing");
-      const rows = rowsFromResult(await execute(`
+      const rows = await readSlugPages({ execute, values }, `
 DECLARE $revision AS Utf8;
 SELECT pet_slug, source_hash, updated_at FROM ${table}
-WHERE ${column} = $revision ORDER BY pet_slug;`, { $revision: values.utf8(revision) }));
+WHERE ${column} = $revision`, { $revision: values.utf8(revision) });
       fingerprints.push(JSON.stringify([revision, rows.map(row => {
         const fields = [textAt(row, 0), textAt(row, 1), textAt(row, 2)];
         if (fields.some(value => !value)) throw new Error("metadata_revision_row_invalid");

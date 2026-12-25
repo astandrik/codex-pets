@@ -69,10 +69,16 @@ function fingerprintRepositories(data: FingerprintData) {
     if (statement.includes("WHERE preparation_id = $preparation_id")) {
       return sdkRows([["approval-1", "pet-pending", "pending-slug", "pet-time", "admin-1", "ranking-v1", "active-generation", "", "preparing", 1, "", "worker-1", "2099-01-01T00:00:00.000Z", "", "created", "updated", false]]);
     }
-    if (/FROM\s+codex_pets\b/.test(statement)) return sdkRows(data.catalog);
-    if (/FROM\s+codex_pet_search_embeddings\b/.test(statement)) return sdkRows(data.embeddings);
-    if (/FROM\s+codex_pet_search_captions\b/.test(statement)) return sdkRows(params.$revision === undefined ? data.captions : data.additionalCaptions);
-    if (/FROM\s+codex_pet_related_annotations\b/.test(statement)) return sdkRows(params.$revision === undefined ? data.annotations : data.additionalAnnotations);
+    const page = (rows: FingerprintData[keyof FingerprintData]) => {
+      const after = params.$after_slug;
+      const rest = rows.filter(([key]) => typeof after !== "string" || key > after);
+      const limit = Number(/LIMIT (\d+)/.exec(statement)?.[1] ?? Infinity);
+      return sdkRows(rest.slice(0, Math.min(1_000, limit)));
+    };
+    if (/FROM\s+codex_pets\b/.test(statement)) return page(data.catalog);
+    if (/FROM\s+codex_pet_search_embeddings\b/.test(statement)) return page(data.embeddings);
+    if (/FROM\s+codex_pet_search_captions\b/.test(statement)) return page(params.$revision === undefined ? data.captions : data.additionalCaptions);
+    if (/FROM\s+codex_pet_related_annotations\b/.test(statement)) return page(params.$revision === undefined ? data.annotations : data.additionalAnnotations);
     throw new Error("Unexpected synthetic query");
   };
   const typedValues = { utf8: (value: string) => value, json: (value: string) => value, uint32: (value: number) => value, bool: (value: boolean) => value };
@@ -132,6 +138,27 @@ describe("ranking fingerprint wire contract", () => {
 });
 
 describe("approval and rebuild fingerprint agreement", () => {
+  it.each(["catalog", "embeddings", "captions", "annotations", "additionalCaptions", "additionalAnnotations"] as const)(
+    "guards %s changes past 1,000 rows inside the approval transaction",
+    async group => {
+      const data = fingerprintData();
+      const rows: Array<FingerprintData[typeof group][number]> = data[group];
+      for (let i = 1; i <= 1000; i++) {
+        const copy = structuredClone(rows[0]);
+        copy[0] = `pet-${String(i).padStart(4, "0")}`;
+        rows.push(copy);
+      }
+      const harness = fingerprintRepositories(data);
+      const scope = fingerprintScope();
+      const before = await requiredRevision(harness, scope);
+      expect(before).toContain("pet-1000");
+      rows[1000][1] = "changed";
+      await expect(harness.finalize(scope, before)).resolves.toBe("ranking_inputs_changed");
+      expect(harness.calls.some(call => call.transactional && call.params.$after_slug)).toBe(true);
+      expect(harness.writes).toHaveLength(0);
+    },
+  );
+
   it.each([
     { revisions: ["embedding-v1"] },
     { revisions: [" embedding-v1 ", "embedding-v1", "embedding-v1"] }, { revisions: [] },

@@ -2,6 +2,7 @@ import type { Session } from "ydb-sdk";
 
 import { withSerializableTransaction } from "@/lib/ydb/transaction";
 import { findAvailablePublicPetSlug } from "@/lib/pets/public-slug-allocation";
+import { readSlugPages } from "@/lib/pets/read-slug-pages";
 import type { YdbQueryExecutor } from "@/lib/ydb/client";
 import { TABLES } from "@/lib/ydb/schema";
 import { ExecuteQuerySettings, Types, TypedValues, withSession, isYdbConfigured } from "@/lib/ydb/client";
@@ -209,19 +210,21 @@ export async function listRelatedPetCandidates(): Promise<
 
   if (!isYdbConfigured()) return [];
 
-  const result = await withSession((session) =>
-    session.executeQuery(
+  const rows = await withSession((session) =>
+    readSlugPages(
+      { execute: (sql, params) => session.executeQuery(sql, params), values: TypedValues },
       `
 DECLARE $status AS Utf8;
 SELECT slug, display_name, kind, tags_json, description, approved_at, created_at
 FROM ${TABLES.pets}
-WHERE status = $status;
+WHERE status = $status
       `,
       { $status: TypedValues.utf8("approved") },
+      { column: "slug" },
     ),
   );
 
-  return rowsFromResult(result).map((row) => ({
+  return rows.map((row) => ({
     slug: textAt(row, 0),
     displayName: textAt(row, 1),
     kind: parseKind(textAt(row, 2)),

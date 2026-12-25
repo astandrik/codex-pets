@@ -1,3 +1,4 @@
+import { readSlugPages } from "@/lib/pets/read-slug-pages";
 import {
   getAdditionalMetadataInputRevisions, normalizeEmbeddingModelRevisions, serializeRankingInputRevision,
   type CatalogInputRevision, type EmbeddingInputRevision, type MetadataInputRevision,
@@ -484,33 +485,36 @@ WHERE generation_id = $generation_id
     execute: Execute,
     scope: ApprovalRankingInputScope,
   ): Promise<string> {
-    const catalogResult = await execute(
+    const catalogRows = await readSlugPages(
+      { execute, values: dependencies.values },
       `
 DECLARE $status AS Utf8;
 SELECT slug, updated_at FROM ${TABLES.pets}
-WHERE status = $status ORDER BY slug;
+WHERE status = $status
       `,
       { $status: dependencies.values.utf8("approved") },
+      { column: "slug" },
     );
-    const catalog = rowsFromResult(catalogResult).map((row): CatalogInputRevision[number] => [
+    const catalog = catalogRows.map((row): CatalogInputRevision[number] => [
       textAt(row, 0),
       textAt(row, 1),
     ]);
     const embeddings: EmbeddingInputRevision = [];
     const revisions = normalizeEmbeddingModelRevisions(scope.embeddingModelRevisions);
     for (const revision of revisions) {
-      const result = await execute(
+      const rows = await readSlugPages(
+        { execute, values: dependencies.values },
         `
 DECLARE $model_revision AS Utf8;
 SELECT pet_slug, source_hash, dimensions, updated_at
 FROM ${TABLES.searchEmbeddings}
-WHERE model_revision = $model_revision ORDER BY pet_slug;
+WHERE model_revision = $model_revision
         `,
         { $model_revision: dependencies.values.utf8(revision) },
       );
       embeddings.push([
         revision,
-        rowsFromResult(result).map((row) => [
+        rows.map((row) => [
           textAt(row, 0),
           textAt(row, 1),
           uintAt(row, 2),
@@ -520,18 +524,19 @@ WHERE model_revision = $model_revision ORDER BY pet_slug;
     }
     let captions: MetadataInputRevision | null = null;
     if (scope.captionRevision) {
-      const result = await execute(
+      const rows = await readSlugPages(
+        { execute, values: dependencies.values },
         `
 DECLARE $caption_revision AS Utf8;
 SELECT pet_slug, source_hash, updated_at
 FROM ${TABLES.searchCaptions}
-WHERE caption_revision = $caption_revision ORDER BY pet_slug;
+WHERE caption_revision = $caption_revision
         `,
         { $caption_revision: dependencies.values.utf8(scope.captionRevision) },
       );
       captions = [
         scope.captionRevision,
-        rowsFromResult(result).map((row) => [
+        rows.map((row) => [
           textAt(row, 0),
           textAt(row, 1),
           textAt(row, 2),
@@ -540,12 +545,13 @@ WHERE caption_revision = $caption_revision ORDER BY pet_slug;
     }
     let annotations: MetadataInputRevision | undefined;
     if (scope.annotationRevision) {
-      const result = await execute(
+      const rows = await readSlugPages(
+        { execute, values: dependencies.values },
         `
 DECLARE $annotation_revision AS Utf8;
 SELECT pet_slug, source_hash, updated_at
 FROM ${TABLES.relatedAnnotations}
-WHERE annotation_revision = $annotation_revision ORDER BY pet_slug;
+WHERE annotation_revision = $annotation_revision
         `,
         {
           $annotation_revision: dependencies.values.utf8(
@@ -555,7 +561,7 @@ WHERE annotation_revision = $annotation_revision ORDER BY pet_slug;
       );
       annotations = [
         scope.annotationRevision,
-        rowsFromResult(result).map((row) => [
+        rows.map((row) => [
           textAt(row, 0),
           textAt(row, 1),
           textAt(row, 2),
