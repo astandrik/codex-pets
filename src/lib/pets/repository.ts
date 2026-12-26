@@ -377,6 +377,8 @@ LIMIT 200;
         $owner_id: TypedValues.utf8(ownerId),
         $deleted_status: TypedValues.utf8("deleted"),
       },
+      undefined,
+      new ExecuteQuerySettings().withKeepInCache(true),
     ),
   );
 
@@ -419,6 +421,8 @@ LIMIT 200;
         $owner_id: TypedValues.utf8(ownerId),
         $status: TypedValues.utf8("approved"),
       },
+      undefined,
+      new ExecuteQuerySettings().withKeepInCache(true),
     ),
   );
 
@@ -1077,6 +1081,8 @@ WHERE id = $id
 LIMIT 1;
       `,
       { $id: TypedValues.utf8(id) },
+      undefined,
+      new ExecuteQuerySettings().withKeepInCache(true),
     ),
   );
   return rowsFromResult(result).map(parsePetRow)[0] ?? null;
