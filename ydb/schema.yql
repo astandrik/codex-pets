@@ -21,6 +21,8 @@ CREATE TABLE codex_pets (
   rejected_at Utf8 NOT NULL,
   public_email_requested Bool NOT NULL,
   public_author_email Utf8 NOT NULL,
+  INDEX by_id GLOBAL SYNC ON (id),
+  INDEX by_owner_created GLOBAL SYNC ON (owner_id, created_at),
   PRIMARY KEY (slug)
 );
 
@@ -122,6 +124,8 @@ CREATE TABLE codex_pet_approval_preparations (
   failure_code Utf8 NOT NULL,
   created_at Utf8 NOT NULL,
   updated_at Utf8 NOT NULL,
+  INDEX by_status_attempt GLOBAL SYNC ON (status, next_attempt_at, created_at),
+  INDEX by_pet_created GLOBAL SYNC ON (pet_id, created_at),
   PRIMARY KEY (preparation_id)
 );
 

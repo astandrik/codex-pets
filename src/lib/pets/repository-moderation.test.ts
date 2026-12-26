@@ -6,7 +6,8 @@ const mocks = vi.hoisted(() => ({
   withSession: vi.fn(),
 }));
 
-vi.mock("@/lib/ydb/client", () => ({
+vi.mock("@/lib/ydb/client", async (original) => ({
+  ...await original<typeof import("@/lib/ydb/client")>(),
   TypedValues: {
     utf8: (value: string) => ({ textValue: value }),
   },

@@ -5,7 +5,7 @@ import {
 } from "@/lib/pets/metadata-input-revisions";
 import { createHash, randomUUID } from "node:crypto";
 
-import { isYdbConfigured, TypedValues, withSession } from "@/lib/ydb/client";
+import { ExecuteQuerySettings, isYdbConfigured, TypedValues, withSession } from "@/lib/ydb/client";
 import { boolAt, rowsFromResult, textAt, uintAt } from "@/lib/ydb/result";
 import { TABLES } from "@/lib/ydb/schema";
 import { withSdkManagedTransaction } from "@/lib/ydb/transaction";
@@ -55,6 +55,7 @@ export type ApprovalPreparationFinalizeResult =
 type Execute = (
   statement: string,
   params: Record<string, unknown>,
+  settings?: InstanceType<typeof ExecuteQuerySettings>,
 ) => Promise<unknown>;
 
 type Dependencies = {
@@ -217,11 +218,15 @@ VALUES
 
   async function getLatestForPet(petId: string): Promise<ApprovalPreparation | null> {
     if (!dependencies.isConfigured()) return null;
-    const result = await dependencies.execute(`
+    const result = await dependencies.execute(
+      `
 DECLARE $pet_id AS Utf8;
 SELECT ${selectColumns()} FROM ${TABLES.approvalPreparations}
 WHERE pet_id = $pet_id ORDER BY created_at DESC, preparation_id DESC LIMIT 1;
-`, { $pet_id: dependencies.values.utf8(petId) });
+      `,
+      { $pet_id: dependencies.values.utf8(petId) },
+      new ExecuteQuerySettings().withKeepInCache(true),
+    );
     const row = rowsFromResult(result)[0];
     return row ? preparationFromRow(row) : null;
   }
@@ -274,6 +279,7 @@ LIMIT 1;
           $now: dependencies.values.utf8(input.now),
           $empty: dependencies.values.utf8(""),
         },
+        new ExecuteQuerySettings().withKeepInCache(true),
       );
       const candidateRow = rowsFromResult(result)[0];
       if (!candidateRow) return null;
@@ -706,11 +712,12 @@ WHERE preparation_id = $preparation_id;
 
 function withApprovalTransaction<T>(operation: (execute: Execute) => Promise<T>): Promise<T> {
   return withSdkManagedTransaction((session, txControl) => {
-    const execute: Execute = (statement, params) =>
+    const execute: Execute = (statement, params, settings) =>
       session.executeQuery(
         statement,
         params as NonNullable<Parameters<typeof session.executeQuery>[1]>,
         txControl,
+        settings,
       );
     return operation(execute);
   }, "Unable to start approval transaction.");
@@ -719,11 +726,13 @@ function withApprovalTransaction<T>(operation: (execute: Execute) => Promise<T>)
 const repository = createApprovalPreparationsRepository({
   isConfigured: isYdbConfigured,
   values: TypedValues,
-  execute: (statement, params) =>
+  execute: (statement, params, settings) =>
     withSession((session) =>
       session.executeQuery(
         statement,
         params as NonNullable<Parameters<typeof session.executeQuery>[1]>,
+        undefined,
+        settings,
       ),
     ),
   transaction: withApprovalTransaction,

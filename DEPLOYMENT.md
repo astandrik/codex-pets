@@ -113,6 +113,16 @@ For an existing database, apply migrations after deploying schema changes:
 npm run db:migrate
 ```
 
+Migration `20261226_001_add_catalog_and_approval_indexes` builds four global
+synchronous indexes, one at a time. Allow for backfill and extra write load.
+For populated databases, check that each index is ready and verify the plans
+for pet ID, owner, claim and latest preparation lookups. The app uses automatic
+index selection and can run before the migration or after an app rollback.
+If a build is interrupted, check its status before rerunning the migration.
+It skips matching ready indexes and stops on a conflicting or unfinished build.
+Use YQL writes for these two tables. YDB 26.1 rejects `BulkUpsert` on tables
+with synchronous indexes.
+
 The schema currently includes:
 
 - `codex_pets`
