@@ -278,7 +278,9 @@ describe("approval preparation identity and retries", () => {
     await expect(repository.finalize(finalizeInput(9))).resolves.toBe(
       "succeeded",
     );
-    const atomicWrite = statements.at(-1) ?? "";
+    const atomicWrite = statements.find(sql => sql.includes("UPDATE codex_pets")) ?? "";
+    expect(statements.at(-1)).toContain("UPSERT INTO codex_profile_pagination");
+    expect(statements.at(-2)).toContain("SELECT approved_at, created_at, slug");
     expect(atomicWrite).toContain("UPDATE codex_pets");
     expect(atomicWrite).toContain("UPSERT INTO codex_pet_reviews");
     expect(atomicWrite).toContain("UPDATE codex_pet_related_state");
@@ -294,8 +296,8 @@ describe("approval preparation identity and retries", () => {
       statements, [1, 1, 9], parameters, { publishRequestedEmail },
     ));
     await expect(repository.finalize(finalizeInput(9))).resolves.toBe("succeeded");
-    expect(parameters.at(-1)?.$publish_requested_email).toBe(publishRequestedEmail ?? false);
-    expect(statements.at(-1)).toContain("public_author_email = CASE WHEN $publish_requested_email THEN contact_email");
+    expect(parameters[statements.findIndex(sql => sql.includes("UPDATE codex_pets"))].$publish_requested_email).toBe(publishRequestedEmail ?? false);
+    expect(statements.find(sql => sql.includes("UPDATE codex_pets"))).toContain("public_author_email = CASE WHEN $publish_requested_email THEN contact_email");
     const check = statements.find((statement) => statement.includes("SELECT COUNT(*) AS pet_count"));
     expect(check).toContain("DECLARE $publish_requested_email AS Bool");
     expect(check).toContain("updated_at = $pet_updated_at");
@@ -393,8 +395,11 @@ function fakeDependencies(
     }
     if (statement.includes("SELECT COUNT(*) AS pet_count")) {
       return {
-        resultSets: counts.map((count) => ({ rows: [{ items: [uint(count)] }] })),
+        resultSets: counts.map((count, i) => ({ rows: [{ items: i ? [uint(count)] : [uint(count), text("test-owner")] }] })),
       };
+    }
+    if (statement.includes("SELECT approved_at, created_at, slug")) {
+      return { resultSets: [{ rows: [{ items: [text("a"), text("b"), text("test-slug")] }] }] };
     }
     if (statement.includes("SELECT slug, updated_at")) {
       return {

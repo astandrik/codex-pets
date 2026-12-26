@@ -6,14 +6,25 @@ const mocks = vi.hoisted(() => ({
   withSession: vi.fn(),
 }));
 
-vi.mock("@/lib/ydb/client", async (original) => ({
-  ...await original<typeof import("@/lib/ydb/client")>(),
-  TypedValues: {
-    utf8: (value: string) => ({ textValue: value }),
-  },
-  isYdbConfigured: () => true,
-  withSession: mocks.withSession,
-}));
+vi.mock("@/lib/ydb/client", async (original) => {
+  const client = await original<typeof import("@/lib/ydb/client")>();
+  return {
+    ...client,
+    TypedValues: {
+      ...client.TypedValues,
+      utf8: (value: string) => ({ textValue: value }),
+      uint64: client.TypedValues.uint64.bind(client.TypedValues),
+      uint32: client.TypedValues.uint32.bind(client.TypedValues),
+    },
+    isYdbConfigured: () => true,
+    withSession: mocks.withSession,
+    withSessionOnce: (fn: (session: unknown) => Promise<unknown>) => fn({
+      beginTransaction: async () => ({ id: "status-write" }),
+      executeQuery: mocks.executeQuery,
+      rollbackTransaction: vi.fn(),
+    }),
+  };
+});
 
 vi.mock("@/lib/pets/search/search-maintenance", () => ({
   deletePetSearchIndexBestEffort: mocks.deletePetSearchIndexBestEffort,
@@ -78,6 +89,7 @@ describe("softDeletePetByIdWithPreviousStatus", () => {
     };
     let updateAttempts = 0;
     mocks.executeQuery.mockImplementation(async (statement, params) => {
+      if (statement.includes("SELECT approved_at, created_at, slug")) return { resultSets: [{ rows: [] }] };
       if (statement.includes("SELECT slug")) return petResult(pet);
       if (!statement.includes("UPDATE codex_pets")) {
         return { resultSets: [] };
@@ -120,6 +132,11 @@ describe("softDeletePetByIdWithPreviousStatus", () => {
       String(statement).includes("UPDATE codex_pets"),
     );
     expect(updates).toHaveLength(2);
+    expect(mocks.executeQuery).toHaveBeenCalledWith(
+      expect.stringContaining("UPSERT INTO codex_profile_pagination"),
+      expect.objectContaining({ $owner_id: { textValue: "owner_1" } }),
+      { txId: "status-write" },
+    );
     for (const [statement] of updates) {
       expect(statement).toContain("status = $expected_status");
       expect(statement).toContain("updated_at = $expected_updated_at");

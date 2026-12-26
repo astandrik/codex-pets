@@ -13,6 +13,7 @@ import {
 const session = vi.hoisted(() => ({
   beginTransaction: vi.fn(async () => ({ id: "claim" })),
   commitTransaction: vi.fn(),
+  rollbackTransaction: vi.fn(),
   executeQuery: vi.fn().mockResolvedValue({ resultSets: [{ rows: [] }] }),
 }));
 
@@ -23,6 +24,7 @@ vi.mock("@/lib/ydb/client", async (original) => ({
 }));
 
 afterEach(() => {
+  session.executeQuery.mockReset().mockResolvedValue({ resultSets: [{ rows: [] }] });
   vi.clearAllMocks();
   vi.unstubAllEnvs();
 });
@@ -52,40 +54,64 @@ const profile = {
   userId: "owner", displayName: "Owner", profileSlug: "owner", avatarUrl: null,
 };
 
-it("reads the full approved count and only this page's public fields and metrics", async () => {
+function paginationResult(total: number, starts: string[][]) {
+  return { resultSets: [{ rows: [{ items: [
+    { uint64Value: String(total) }, { uint32Value: 24 }, { textValue: JSON.stringify(starts) },
+  ] }] }] };
+}
+
+it("seeks directly to the saved boundary and reads metrics only for this page", async () => {
   vi.stubEnv("CODEX_PETS_DATA_SOURCE", "ydb");
-  session.executeQuery.mockResolvedValueOnce({ resultSets: [
-    { rows: [{ items: [{ uint64Value: "217" }] }] },
-    { rows: [{ items: ["last", "Last pet", "Details", "/sheet.webp", "object", '["tag"]', ""]
-      .map(textValue => ({ textValue })) }] },
-  ] });
+  const starts = Array.from({ length: 10 }, (_, n) => [
+    "2026-12-20", "2026-12-18", n === 9 ? "last" : `pet-${10 - n}`,
+  ]);
+  session.executeQuery.mockResolvedValueOnce(paginationResult(217, starts))
+    .mockResolvedValueOnce({ resultSets: [
+      { rows: [{ items: ["last", "Last pet", "Details", "/sheet.webp", "object", '["tag"]', "",
+        ...starts[9].slice(0, 2)].map(textValue => ({ textValue })) }] },
+    ] });
   const { pets, total } = await getApprovedPetPageForOwner(profile, 10);
   expect(total).toBe(217);
   expect(pets).toEqual([expect.objectContaining({
     slug: "last", displayName: "Last pet", kind: "object", tags: ["tag"],
     ownerName: "Owner", ownerProfileSlug: "owner", publicAuthorEmail: null, status: "approved",
   })]);
-  expect(session.executeQuery).toHaveBeenCalledTimes(2);
-  const [[sql, params, , settings], [metrics, keys]] = session.executeQuery.mock.calls;
-  expect(sql.match(/owner_id = \$owner_id AND status = \$status/g)).toHaveLength(2);
-  expect(sql).toContain("COUNT(*)");
+  expect(session.executeQuery).toHaveBeenCalledTimes(3);
+  const [[lookup, owner, firstTx, firstSettings], [sql, params, tx, settings], [metrics, keys]] =
+    session.executeQuery.mock.calls;
+  expect(lookup).toContain("FROM codex_profile_pagination");
+  expect(owner.$owner_id.value.textValue).toBe("owner");
+  expect(tx).toEqual(firstTx);
+  expect(tx.txId).toBeTruthy();
+  expect(firstSettings.keepInCache).toBe(true);
+  expect(settings.keepInCache).toBe(true);
+  expect(lookup + sql).not.toMatch(/COUNT\(|OFFSET|owner_email|contact_email|rejection_reason/i);
+  expect(sql).toContain("owner_id = $owner_id AND status = $status");
+  expect(sql).toContain("(approved_at, created_at, slug) <=");
   expect(sql).toContain("ORDER BY approved_at DESC, created_at DESC, slug DESC");
-  expect(sql).toContain("LIMIT 24 OFFSET $offset");
-  expect(sql).not.toMatch(/owner_email|contact_email|rejection_reason/);
+  expect(sql).toContain("LIMIT 24");
   expect(params.$status.value.textValue).toBe("approved");
   expect(params.$owner_id.value.textValue).toBe("owner");
-  expect(Number(params.$offset.value.uint64Value)).toBe(216);
-  expect(settings.keepInCache).toBe(true);
+  expect(params.$start_slug.value.textValue).toBe("last");
   expect(metrics).toContain("FROM codex_pet_metrics");
   expect(keys.$slugs.value.items).toHaveLength(1);
 });
 
-it("rejects incomplete profile results instead of showing an incorrect count", async () => {
+it("does not fetch cards or metrics past the last page or for a new owner", async () => {
   vi.stubEnv("CODEX_PETS_DATA_SOURCE", "ydb");
-  session.executeQuery.mockResolvedValueOnce({resultSets: [
-    { rows: [{ items: [{ uint64Value: "201" }] }] }, { rows: [], truncated: true },
-  ]});
-  await expect(getApprovedPetPageForOwner(profile, 1)).rejects.toThrow("Incomplete profile");
+  session.executeQuery.mockResolvedValueOnce(paginationResult(1, [["now", "yesterday", "pet"]]));
+  await expect(getApprovedPetPageForOwner(profile, 2)).resolves.toEqual({ total: 1, pets: [] });
+  await expect(getApprovedPetPageForOwner(profile, 1)).resolves.toEqual({ total: 0, pets: [] });
+  expect(session.executeQuery).toHaveBeenCalledTimes(2);
+});
+
+it("rejects incomplete page boundaries and truncated card data", async () => {
+  vi.stubEnv("CODEX_PETS_DATA_SOURCE", "ydb");
+  session.executeQuery.mockResolvedValueOnce(paginationResult(25, [["a", "b", "c"]]));
+  await expect(getApprovedPetPageForOwner(profile, 1)).rejects.toThrow(/profile/i);
+  session.executeQuery.mockResolvedValueOnce(paginationResult(1, [["a", "b", "c"]]))
+    .mockResolvedValueOnce({ resultSets: [{ rows: [], truncated: true }] });
+  await expect(getApprovedPetPageForOwner(profile, 1)).rejects.toThrow(/profile/i);
 });
 
 it("retains the claim transaction and lease check when reusing the queue plan", async () => {

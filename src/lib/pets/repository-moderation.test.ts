@@ -6,14 +6,25 @@ const mocks = vi.hoisted(() => ({
   withSession: vi.fn(),
 }));
 
-vi.mock("@/lib/ydb/client", async (original) => ({
-  ...await original<typeof import("@/lib/ydb/client")>(),
-  TypedValues: {
-    utf8: (value: string) => ({ textValue: value }),
-  },
-  isYdbConfigured: () => true,
-  withSession: mocks.withSession,
-}));
+vi.mock("@/lib/ydb/client", async (original) => {
+  const client = await original<typeof import("@/lib/ydb/client")>();
+  return {
+    ...client,
+    TypedValues: {
+      ...client.TypedValues,
+      utf8: (value: string) => ({ textValue: value }),
+      uint64: client.TypedValues.uint64.bind(client.TypedValues),
+      uint32: client.TypedValues.uint32.bind(client.TypedValues),
+    },
+    isYdbConfigured: () => true,
+    withSession: mocks.withSession,
+    withSessionOnce: (fn: (session: unknown) => Promise<unknown>) => fn({
+      beginTransaction: async () => ({ id: "status-write" }),
+      executeQuery: mocks.executeQuery,
+      rollbackTransaction: vi.fn(),
+    }),
+  };
+});
 
 vi.mock("@/lib/pets/search/search-maintenance", () => ({
   deletePetSearchIndexBestEffort: mocks.deletePetSearchIndexBestEffort,
@@ -95,6 +106,7 @@ describe("moderatePetWithPreviousStatus", () => {
     let updateAttempts = 0;
     mocks.executeQuery.mockImplementation(async (statement, params) => {
       const query = String(statement);
+      if (query.includes("SELECT approved_at, created_at, slug")) return { resultSets: [{ rows: [] }] };
       if (query.includes("SELECT slug")) return petResult(pet);
       if (!query.includes("UPDATE codex_pets")) {
         return { resultSets: [] };
@@ -147,6 +159,11 @@ describe("moderatePetWithPreviousStatus", () => {
       String(statement).includes("UPDATE codex_pets"),
     );
     expect(updates).toHaveLength(2);
+    expect(mocks.executeQuery).toHaveBeenCalledWith(
+      expect.stringContaining("UPSERT INTO codex_profile_pagination"),
+      expect.anything(),
+      { txId: "status-write" },
+    );
     for (const [statement] of updates) {
       expect(statement).toContain("status = $expected_status");
       expect(statement).toContain("updated_at = $expected_updated_at");
@@ -172,6 +189,7 @@ describe("moderatePetWithPreviousStatus", () => {
     };
     mocks.executeQuery.mockImplementation(async (statement, params) => {
       const query = String(statement);
+      if (query.includes("SELECT approved_at, created_at, slug")) return { resultSets: [{ rows: [] }] };
       if (query.includes("SELECT slug")) return petResult(pet);
       if (query.includes("UPDATE codex_pets")) {
         pet = {
@@ -221,6 +239,7 @@ describe("moderatePetWithPreviousStatus", () => {
     };
     mocks.executeQuery.mockImplementation(async (statement, params) => {
       const query = String(statement);
+      if (query.includes("SELECT approved_at, created_at, slug")) return { resultSets: [{ rows: [] }] };
       if (query.includes("SELECT slug")) return petResult(pet);
       if (query.includes("UPDATE codex_pets")) {
         pet = {

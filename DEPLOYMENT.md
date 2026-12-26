@@ -124,16 +124,30 @@ Use YQL writes for these two tables. YDB 26.1 rejects `BulkUpsert` on tables
 with synchronous indexes.
 
 Migration `20261226_002_add_profile_cards_index` adds `by_owner_approved` for
-public profiles. The existing owner index stays available for My pets. Check
-the first page with `PET_PROFILE_YDB_INTEGRATION=1 npx vitest run src/lib/pets/profile-ydb.integration.test.ts`
+public profiles. The existing owner index stays available for My pets.
+
+Migration `20261226_003_add_profile_pagination` creates and fills one row per
+owner with the exact approved count and the first key of each 24-card page.
+Before migrating, pause moderation and wait for approval and deletion requests
+to drain. Keep the pause until web and the approval worker both maintain the
+new table. Verify page boundaries against the approved catalog before resuming.
+The migration is safe to replay. If rolling back, restore both previous writers
+together. They ignore the table. Before switching forward again after any
+untracked writes, run `npm run db:migrate -- --rebuild-profile-pagination`
+with writes paused, even if the migration is already recorded. This command
+only refreshes the existing pagination table.
+
+Check all profile pages with `PET_PROFILE_YDB_INTEGRATION=1 npx vitest run src/lib/pets/profile-ydb.integration.test.ts`
 on an idle local `/local` fixture with matching `YDB_ENDPOINT` and
 `YDB_PETS_ENDPOINT` on loopback and an owner with over 200 approved pets.
-Expect one index read per approved pet for the exact count and 24 more for
-the first page. Later pages also scan the skipped index entries.
+Expect one metadata row, at most 24 covering-index rows, and metrics only for
+the pets returned, regardless of the page number. Rebuild the table if the
+profile sort order or page size changes.
 
 The schema currently includes:
 
 - `codex_pets`
+- `codex_profile_pagination`
 - `codex_pet_assets`
 - `codex_pet_search_embeddings`
 - `codex_pet_search_captions`

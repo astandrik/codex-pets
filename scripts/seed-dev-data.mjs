@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 
 import JSZip from "jszip";
 import sharp from "sharp";
+import { backfillProfilePagination } from "./lib/profile-pagination.mjs";
 
 const require = createRequire(import.meta.url);
 const {
@@ -219,6 +220,8 @@ async function main() {
       await upsertPet(driver, pet);
       await upsertMetric(driver, pet);
     }
+
+    await backfillProfilePagination(fn => withSession(driver, fn));
 
     for (const review of reviews) {
       await upsertReview(driver, review);

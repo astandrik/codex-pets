@@ -1,3 +1,4 @@
+import { rebuildProfilePagination } from "@/lib/pets/profile-pagination";
 import { readSlugPages } from "@/lib/pets/read-slug-pages";
 import {
   getAdditionalMetadataInputRevisions, normalizeEmbeddingModelRevisions, serializeRankingInputRevision,
@@ -407,7 +408,7 @@ DECLARE $generation_id AS Utf8;
 DECLARE $ranking_revision AS Utf8;
 DECLARE $publish_requested_email AS Bool;
 
-SELECT COUNT(*) AS pet_count
+SELECT COUNT(*) AS pet_count, MAX(owner_id) AS owner_id
 FROM ${TABLES.pets}
 WHERE id = $pet_id AND slug = $pet_slug AND status = $pending
   AND updated_at = $pet_updated_at
@@ -461,6 +462,8 @@ WHERE generation_id = $generation_id
         return "ranking_inputs_changed";
       }
 
+      const ownerId = rowsFromResult(checks)[0]?.items?.[1]?.textValue;
+      if (typeof ownerId !== "string") throw new Error("Missing approval owner");
       await execute(finalizeStatement(), {
         $publish_requested_email: dependencies.values.bool(preparation.publishRequestedEmail ?? false),
         $preparation_id: dependencies.values.utf8(preparation.preparationId),
@@ -483,6 +486,7 @@ WHERE generation_id = $generation_id
         $ranking_revision: dependencies.values.utf8(preparation.rankingRevision),
         $succeeded: dependencies.values.utf8("succeeded"),
       });
+      await rebuildProfilePagination(execute, ownerId);
       return "succeeded";
     });
   }
