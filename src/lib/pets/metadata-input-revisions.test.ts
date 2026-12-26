@@ -64,10 +64,15 @@ function fingerprintRepositories(data: FingerprintData) {
       return { resultSets: [] };
     }
     if (statement.includes("SELECT COUNT(*) AS pet_count")) {
-      return { resultSets: [1, 1, 2].map(count => ({ rows: [{ items: [{ uint32Value: count }] }] })) };
+      return { resultSets: [1, 1, 2].map(count => ({ rows: [{ items: [{ uint32Value: count }, { textValue: "test-owner" }] }] })) };
     }
     if (statement.includes("WHERE preparation_id = $preparation_id")) {
       return sdkRows([["approval-1", "pet-pending", "pending-slug", "pet-time", "admin-1", "ranking-v1", "active-generation", "", "preparing", 1, "", "worker-1", "2099-01-01T00:00:00.000Z", "", "created", "updated", false]]);
+    }
+    if (statement.includes("SELECT approved_at, created_at, slug")) return sdkRows([["a", "b", "pet"]]);
+    if (statement.includes("UPSERT INTO codex_profile_pagination")) {
+      expect(transactional).toBe(true);
+      return { resultSets: [] };
     }
     const page = (rows: FingerprintData[keyof FingerprintData]) => {
       const after = params.$after_slug;

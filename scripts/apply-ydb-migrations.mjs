@@ -2,6 +2,7 @@
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
 import { readdir } from "node:fs/promises";
+import { backfillProfilePagination } from "./lib/profile-pagination.mjs";
 
 const require = createRequire(import.meta.url);
 const {
@@ -33,6 +34,12 @@ async function main() {
     const ready = await driver.ready(15_000);
     if (!ready) {
       throw new Error(`YDB driver is not ready for ${endpoint} ${database}.`);
+    }
+
+    if (process.argv.includes("--rebuild-profile-pagination")) {
+      await backfillProfilePagination(fn => withSession(driver, fn));
+      console.log("Rebuilt profile pagination.");
+      return;
     }
 
     await ensureMigrationsTable(driver);

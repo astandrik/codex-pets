@@ -1,5 +1,6 @@
 export const TABLES = {
   pets: "codex_pets",
+  profilePagination: "codex_profile_pagination",
   assets: "codex_pet_assets",
   users: "codex_users",
   userProfileSlugs: "codex_user_profile_slugs",

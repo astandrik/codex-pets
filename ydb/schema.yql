@@ -28,6 +28,14 @@ CREATE TABLE codex_pets (
   PRIMARY KEY (slug)
 );
 
+CREATE TABLE codex_profile_pagination (
+  owner_id Utf8 NOT NULL,
+  approved_count Uint64 NOT NULL,
+  page_size Uint32 NOT NULL,
+  page_starts_json Utf8 NOT NULL,
+  PRIMARY KEY (owner_id)
+);
+
 CREATE TABLE codex_pet_assets (
   asset_id Utf8 NOT NULL,
   pet_json_bytes String NOT NULL,

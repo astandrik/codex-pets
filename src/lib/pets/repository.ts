@@ -16,6 +16,7 @@ import {
   avatarUrlFromId,
 } from "@/lib/auth/avatar-repository";
 import type { PublicUserReference } from "@/lib/auth/repository";
+import { readApprovedProfilePage, rebuildProfilePagination } from "@/lib/pets/profile-pagination";
 import { CATALOG_PAGE_SIZE } from "@/lib/pets/pagination";
 import type { ApprovalStatus, PetCardData, PetKind, PublicPet, PublicPetMetadata } from "@/lib/pets/types";
 import { withBasePath } from "@/lib/base-path";
@@ -396,27 +397,6 @@ LIMIT 200;
   );
 }
 
-// Keep both sort keys in the projection. Without them YDB 26.1 combines the
-// reads and fetches every matching base row before applying the page limit.
-export function approvedProfilePageQuery(): string {
-  return `
-DECLARE $owner_id AS Utf8;
-DECLARE $status AS Utf8;
-DECLARE $offset AS Uint64;
-
-SELECT COUNT(*) AS approved_count
-FROM ${TABLES.pets}
-WHERE owner_id = $owner_id AND status = $status;
-
-SELECT slug, display_name, description, spritesheet_url, kind, tags_json, public_author_email,
-       approved_at, created_at
-FROM ${TABLES.pets}
-WHERE owner_id = $owner_id AND status = $status
-ORDER BY approved_at DESC, created_at DESC, slug DESC
-LIMIT ${CATALOG_PAGE_SIZE} OFFSET $offset;
-`;
-}
-
 export async function getApprovedPetPageForOwner(
   profile: PublicUserReference,
   page: number,
@@ -443,28 +423,7 @@ export async function getApprovedPetPageForOwner(
 
   if (!isYdbConfigured()) return { pets: [], total: 0 };
 
-  const result = await withSession((session) =>
-    session.executeQuery(
-      approvedProfilePageQuery(),
-      {
-        $owner_id: TypedValues.utf8(profile.userId),
-        $status: TypedValues.utf8("approved"),
-        $offset: TypedValues.uint64(offset),
-      },
-      undefined,
-      new ExecuteQuerySettings().withKeepInCache(true),
-    ),
-  );
-
-  const [count, cards] = result.resultSets ?? [];
-  if (count?.truncated || count?.rows?.length !== 1 || cards?.truncated || !cards?.rows) {
-    throw new Error("Incomplete profile page");
-  }
-  const total = uintAt(rowsFromResult(result)[0], 0);
-  const rows = rowsFromResult({ resultSets: [cards] });
-  if (rows.length !== Math.max(0, Math.min(CATALOG_PAGE_SIZE, total - offset))) {
-    throw new Error("Incomplete profile page");
-  }
+  const { total, rows } = await readApprovedProfilePage(profile.userId, page);
   const metrics = await getMetricsBySlugs(rows.map(row => textAt(row, 0)));
   const pets = rows.map((row): PetCardData => {
     const slug = textAt(row, 0);
@@ -830,8 +789,8 @@ export async function moderatePetWithPreviousStatus(input: {
           ? candidate.contactEmail
           : candidate.publicAuthorEmail ?? "";
 
-    await withSession((session) =>
-      session.executeQuery(
+    await withSerializableTransaction(async execute => {
+      await execute(
         `
 DECLARE $slug AS Utf8;
 DECLARE $status AS Utf8;
@@ -865,8 +824,11 @@ WHERE slug = $slug
           $expected_status: TypedValues.utf8(candidate.status),
           $expected_updated_at: TypedValues.utf8(candidate.updatedAt),
         },
-      ),
-    );
+      );
+      if (candidate.status === "approved" || nextStatus === "approved") {
+        await rebuildProfilePagination(execute, candidate.ownerId);
+      }
+    });
 
     const confirmed = await getPetById(input.petId);
     if (confirmed?.status === nextStatus && confirmed.updatedAt === now) {
@@ -945,8 +907,8 @@ export async function softDeletePetByIdWithPreviousStatus(input: {
 
     const candidate = pet;
     const deletedAt = new Date().toISOString();
-    await withSession((session) =>
-      session.executeQuery(
+    await withSerializableTransaction(async execute => {
+      await execute(
         `
 DECLARE $slug AS Utf8;
 DECLARE $status AS Utf8;
@@ -968,8 +930,11 @@ WHERE slug = $slug
           $expected_status: TypedValues.utf8(candidate.status),
           $expected_updated_at: TypedValues.utf8(candidate.updatedAt),
         },
-      ),
-    );
+      );
+      if (candidate.status === "approved") {
+        await rebuildProfilePagination(execute, candidate.ownerId);
+      }
+    });
 
     const confirmed = await getPetById(input.petId);
     if (
