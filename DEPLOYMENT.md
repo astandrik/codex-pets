@@ -123,6 +123,14 @@ It skips matching ready indexes and stops on a conflicting or unfinished build.
 Use YQL writes for these two tables. YDB 26.1 rejects `BulkUpsert` on tables
 with synchronous indexes.
 
+Migration `20261226_002_add_profile_cards_index` adds `by_owner_approved` for
+public profiles. The existing owner index stays available for My pets. Check
+the first page with `PET_PROFILE_YDB_INTEGRATION=1 npx vitest run src/lib/pets/profile-ydb.integration.test.ts`
+on an idle local `/local` fixture with matching `YDB_ENDPOINT` and
+`YDB_PETS_ENDPOINT` on loopback and an owner with over 200 approved pets.
+Expect one index read per approved pet for the exact count and 24 more for
+the first page. Later pages also scan the skipped index entries.
+
 The schema currently includes:
 
 - `codex_pets`

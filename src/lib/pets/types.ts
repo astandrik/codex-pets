@@ -223,6 +223,13 @@ export type PublicPetSummary = Omit<
   "contactEmail" | "publicEmailRequested"
 >;
 
+export type PetCardData = Pick<
+  PublicPetSummary,
+  | "slug" | "displayName" | "description" | "spritesheetUrl" | "kind" | "tags" | "status"
+  | "ownerName" | "ownerProfileSlug" | "ownerAvatarUrl" | "publicAuthorEmail"
+  | "downloadCount" | "installCount" | "likeCount"
+>;
+
 export type PetGenerationRequest = {
   id: string;
   status: GenerationRequestStatus;

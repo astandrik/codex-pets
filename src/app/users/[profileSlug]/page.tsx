@@ -1,8 +1,8 @@
 import type { Metadata } from "next";
-import type { ReactNode } from "react";
+import { cache, type ReactNode } from "react";
 import Image from "next/image";
 import Link from "next/link";
-import { notFound } from "next/navigation";
+import { notFound, permanentRedirect } from "next/navigation";
 import {
   Button,
   Container,
@@ -20,11 +20,14 @@ import {
   Picture,
 } from "@gravity-ui/icons";
 
+import { CatalogPagination } from "@/components/PetCatalog/CatalogPagination";
 import { PetCard } from "@/components/PetCard/PetCard";
 import { getPublicUserProfileBySlug } from "@/lib/auth/repository";
 import { toPublicUrl, withBasePath } from "@/lib/base-path";
 import { serializeJsonLd } from "@/lib/json-ld";
-import { listApprovedPetsForOwner } from "@/lib/pets/repository";
+import { buildGalleryFirstPageHref } from "@/lib/pets/gallery-filters";
+import { CATALOG_PAGE_SIZE, parseCatalogPage } from "@/lib/pets/pagination";
+import { getApprovedPetPageForOwner } from "@/lib/pets/repository";
 import {
   buildPageTitle,
   getPageViewOtherMetadata,
@@ -35,7 +38,15 @@ import "./user-profile.scss";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
+const getProfile = cache(getPublicUserProfileBySlug);
+
+function profileHref(slug: string, page: number) {
+  const path = `/users/${slug}`;
+  return page > 1 ? `${path}?page=${page}` : path;
+}
+
 type UserPageProps = {
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
   params: Promise<{ profileSlug: string }>;
 };
 
@@ -51,9 +62,10 @@ function EmptyIcon() {
 
 export async function generateMetadata({
   params,
+  searchParams,
 }: UserPageProps): Promise<Metadata> {
   const { profileSlug } = await params;
-  const profile = await getPublicUserProfileBySlug(profileSlug);
+  const profile = await getProfile(profileSlug);
   if (!profile) {
     return {
       title: "User not found",
@@ -68,40 +80,54 @@ export async function generateMetadata({
     };
   }
 
-  const path = `/users/${profile.profileSlug}`;
+  const parsed = parseCatalogPage(await searchParams);
+  const page = parsed.ok ? parsed.page : 1;
+  const path = profileHref(profile.profileSlug, page);
+  const title = page > 1 ? `${profile.displayName} · Page ${page}` : profile.displayName;
   const description =
     profile.bio ??
     `${profile.displayName} publishes approved Codex pet packs on ${SITE_NAME}.`;
 
   return {
-    title: profile.displayName,
+    title,
     description,
-    other: getPageViewOtherMetadata(path, profile.displayName),
+    other: getPageViewOtherMetadata(path, title),
     alternates: {
       canonical: withBasePath(path),
     },
     openGraph: {
       type: "profile",
       siteName: SITE_NAME,
-      title: buildPageTitle(profile.displayName),
+      title: buildPageTitle(title),
       description,
       url: withBasePath(path),
       ...(profile.avatarUrl ? { images: [{ url: toPublicUrl(profile.avatarUrl) }] } : {}),
     },
     twitter: {
       card: "summary",
-      title: buildPageTitle(profile.displayName),
+      title: buildPageTitle(title),
       description,
     },
   };
 }
 
-export default async function UserPage({ params }: UserPageProps) {
+export default async function UserPage({ params, searchParams }: UserPageProps) {
+  const query = await searchParams;
+  const parsed = parseCatalogPage(query);
+  if (!parsed.ok || !Number.isSafeInteger((parsed.page - 1) * CATALOG_PAGE_SIZE)) {
+    notFound();
+  }
   const { profileSlug } = await params;
-  const profile = await getPublicUserProfileBySlug(profileSlug);
+  const profile = await getProfile(profileSlug);
   if (!profile) notFound();
 
-  const pets = await listApprovedPetsForOwner(profile.userId);
+  const hrefForPage = (page: number) => profileHref(profile.profileSlug, page);
+  if (parsed.explicit && parsed.page === 1) {
+    permanentRedirect(buildGalleryFirstPageHref(query, hrefForPage(1)));
+  }
+
+  const { pets, total } = await getApprovedPetPageForOwner(profile, parsed.page);
+  if (parsed.page > 1 && pets.length === 0) notFound();
   const profileLinks: ProfileLink[] = [];
   if (profile.websiteUrl) {
     profileLinks.push({
@@ -173,8 +199,8 @@ export default async function UserPage({ params }: UserPageProps) {
 
           <div className="user-profile__stats" aria-label="Profile stats">
             <div className="user-profile__stat">
-              <strong>{pets.length}</strong>
-              <span>approved {pets.length === 1 ? "pet" : "pets"}</span>
+              <strong>{total}</strong>
+              <span>approved {total === 1 ? "pet" : "pets"}</span>
             </div>
             <div className="user-profile__stat">
               <Calendar width={16} height={16} />
@@ -215,15 +241,24 @@ export default async function UserPage({ params }: UserPageProps) {
             Pets by {profile.displayName}
           </Text>
           <span className="section-heading__badge">
-            {pets.length} approved {pets.length === 1 ? "pet" : "pets"}
+            {total} approved {total === 1 ? "pet" : "pets"}
           </span>
         </Flex>
 
         {pets.length > 0 ? (
-          <div className="pet-grid">
-            {pets.map((pet) => (
-              <PetCard key={pet.slug} pet={pet} />
-            ))}
+          <div className="pet-catalog">
+            <div className="pet-grid">
+              {pets.map((pet) => (
+                <PetCard key={pet.slug} pet={pet} />
+              ))}
+            </div>
+            <CatalogPagination
+              activePage={parsed.page}
+              totalPages={Math.ceil(total / CATALOG_PAGE_SIZE)}
+              hrefForPage={hrefForPage}
+              label="Profile pet pages"
+              prefetch={false}
+            />
           </div>
         ) : (
           <PlaceholderContainer
