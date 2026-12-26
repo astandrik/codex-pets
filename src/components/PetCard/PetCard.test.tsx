@@ -34,14 +34,10 @@ describe("PetCard public author email", () => {
     const markup = renderToStaticMarkup(
       <PetCard
         pet={{
-          id: "pet_1",
           slug: "boba",
           displayName: "Boba",
           description: "Round coding companion.",
           spritesheetUrl: "/api/assets/a/spritesheet.webp",
-          petJsonUrl: "/api/assets/a/pet.json",
-          zipUrl: "/api/assets/a/pet.zip",
-          spritesheetExt: "webp",
           kind: "creature",
           tags: ["round"],
           status: "approved",
@@ -49,8 +45,6 @@ describe("PetCard public author email", () => {
           ownerProfileSlug: null,
           ownerAvatarUrl: null,
           publicAuthorEmail: "creator+public@example.com",
-          createdAt: "2026-05-01T00:00:00.000Z",
-          approvedAt: "2026-05-02T00:00:00.000Z",
           downloadCount: 0,
           installCount: 0,
           likeCount: 0,

@@ -23,6 +23,8 @@ CREATE TABLE codex_pets (
   public_author_email Utf8 NOT NULL,
   INDEX by_id GLOBAL SYNC ON (id),
   INDEX by_owner_created GLOBAL SYNC ON (owner_id, created_at),
+  INDEX by_owner_approved GLOBAL SYNC ON (owner_id, status, approved_at, created_at)
+    COVER (display_name, description, spritesheet_url, kind, tags_json, public_author_email),
   PRIMARY KEY (slug)
 );
 

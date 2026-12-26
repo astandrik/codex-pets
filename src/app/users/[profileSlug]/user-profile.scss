@@ -96,5 +96,25 @@
 
   &__pets {
     margin-top: var(--spacing-2xl);
+    margin-bottom: var(--spacing-lg);
+
+    @media (max-width: 520px) {
+      .pet-catalog__pagination {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+
+      .pet-catalog__page-numbers {
+        grid-column: 1 / -1;
+        grid-row: 1;
+        justify-content: center;
+        flex-wrap: wrap;
+      }
+
+      .pet-catalog__page-numbers .pet-catalog__page-link {
+        min-width: 28px;
+        padding: 0 5px;
+      }
+    }
   }
 }

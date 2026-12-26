@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   useCallback,
@@ -19,12 +18,8 @@ import {
   serializeGalleryFilters,
   type GalleryFilters,
 } from "@/lib/pets/gallery-filters";
+import { CatalogPagination } from "./CatalogPagination";
 import "./PetCatalog.scss";
-
-export type PaginationItem =
-  | number
-  | "ellipsis-start"
-  | "ellipsis-end";
 
 type PetCatalogProps = {
   initialPets: PublicPetPayload[];
@@ -41,33 +36,6 @@ type LoadedPage = {
   page: number;
   pets: PublicPetPayload[];
 };
-
-export function getPaginationItems(
-  totalPages: number,
-  currentPage: number,
-): PaginationItem[] {
-  if (totalPages <= 0) return [];
-  if (totalPages <= 9) {
-    return Array.from({ length: totalPages }, (_, index) => index + 1);
-  }
-
-  const start = Math.max(2, currentPage - 2);
-  const end = Math.min(totalPages - 1, currentPage + 2);
-  const items: PaginationItem[] = [1];
-
-  if (start > 2) {
-    items.push("ellipsis-start");
-  }
-  for (let page = start; page <= end; page += 1) {
-    items.push(page);
-  }
-  if (end < totalPages - 1) {
-    items.push("ellipsis-end");
-  }
-  items.push(totalPages);
-
-  return items;
-}
 
 export function PetCatalog({
   ...props
@@ -273,8 +241,6 @@ function PetCatalogState({
     return () => observer.disconnect();
   }, [filterSearch, filters, pages]);
 
-  const paginationItems = getPaginationItems(knownTotalPages, activePage);
-
   return (
     <div className="pet-catalog">
       <div ref={pagesContainerRef}>
@@ -302,72 +268,11 @@ function PetCatalogState({
         ))}
       </div>
 
-      {knownTotalPages > 1 ? (
-        <nav
-          className="pet-catalog__pagination"
-          aria-label="Pet catalog pages"
-        >
-          {activePage > 1 ? (
-            <Link
-              href={buildGalleryHref({ ...filters, page: activePage - 1 })}
-              rel="prev"
-              className="pet-catalog__page-link pet-catalog__page-link--edge"
-            >
-              Previous
-            </Link>
-          ) : (
-            <span
-              aria-disabled="true"
-              className="pet-catalog__page-link pet-catalog__page-link--edge pet-catalog__page-link--disabled"
-            >
-              Previous
-            </span>
-          )}
-          <span className="pet-catalog__page-numbers">
-            {paginationItems.map((item) =>
-              typeof item === "number" ? (
-                item === activePage ? (
-                  <span
-                    key={item}
-                    aria-current="page"
-                    className="pet-catalog__page-link pet-catalog__page-link--current"
-                  >
-                    {item}
-                  </span>
-                ) : (
-                  <Link
-                    key={item}
-                    href={buildGalleryHref({ ...filters, page: item })}
-                    className="pet-catalog__page-link"
-                  >
-                    {item}
-                  </Link>
-                )
-              ) : (
-                <span key={item} aria-hidden="true">
-                  …
-                </span>
-              ),
-            )}
-          </span>
-          {activePage < knownTotalPages ? (
-            <Link
-              href={buildGalleryHref({ ...filters, page: activePage + 1 })}
-              rel="next"
-              className="pet-catalog__page-link pet-catalog__page-link--edge"
-            >
-              Next
-            </Link>
-          ) : (
-            <span
-              aria-disabled="true"
-              className="pet-catalog__page-link pet-catalog__page-link--edge pet-catalog__page-link--disabled"
-            >
-              Next
-            </span>
-          )}
-        </nav>
-      ) : null}
+      <CatalogPagination
+        activePage={activePage}
+        totalPages={knownTotalPages}
+        hrefForPage={(page) => buildGalleryHref({ ...filters, page })}
+      />
 
       <div ref={sentinelRef} className="pet-catalog__sentinel" aria-hidden="true" />
       {error ? (

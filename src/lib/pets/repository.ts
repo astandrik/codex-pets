@@ -16,7 +16,8 @@ import {
   avatarUrlFromId,
 } from "@/lib/auth/avatar-repository";
 import type { PublicUserReference } from "@/lib/auth/repository";
-import type { ApprovalStatus, PetKind, PublicPet, PublicPetMetadata } from "@/lib/pets/types";
+import { CATALOG_PAGE_SIZE } from "@/lib/pets/pagination";
+import type { ApprovalStatus, PetCardData, PetKind, PublicPet, PublicPetMetadata } from "@/lib/pets/types";
 import { withBasePath } from "@/lib/base-path";
 import type { RelatedPetCandidate } from "@/lib/pets/related/related-pets";
 import { slugify, type PetJson } from "@/lib/pets/validation";
@@ -395,48 +396,94 @@ LIMIT 200;
   );
 }
 
-export async function listApprovedPetsForOwner(
-  ownerId: string,
-): Promise<PublicPet[]> {
-  if (isMockPetsDataSource()) {
-    return listMockPetRecords()
-      .filter((pet) => pet.ownerId === ownerId && pet.status === "approved")
-      .map((pet) => toPublicPet(pet, pet.metrics, mockOwnerReference(pet)));
+// Keep both sort keys in the projection. Without them YDB 26.1 combines the
+// reads and fetches every matching base row before applying the page limit.
+export function approvedProfilePageQuery(): string {
+  return `
+DECLARE $owner_id AS Utf8;
+DECLARE $status AS Utf8;
+DECLARE $offset AS Uint64;
+
+SELECT COUNT(*) AS approved_count
+FROM ${TABLES.pets}
+WHERE owner_id = $owner_id AND status = $status;
+
+SELECT slug, display_name, description, spritesheet_url, kind, tags_json, public_author_email,
+       approved_at, created_at
+FROM ${TABLES.pets}
+WHERE owner_id = $owner_id AND status = $status
+ORDER BY approved_at DESC, created_at DESC, slug DESC
+LIMIT ${CATALOG_PAGE_SIZE} OFFSET $offset;
+`;
+}
+
+export async function getApprovedPetPageForOwner(
+  profile: PublicUserReference,
+  page: number,
+): Promise<{ pets: PetCardData[]; total: number }> {
+  const offset = (page - 1) * CATALOG_PAGE_SIZE;
+  if (!Number.isSafeInteger(page) || page < 1 || !Number.isSafeInteger(offset)) {
+    throw new RangeError("Invalid profile page");
   }
 
-  if (!isYdbConfigured()) return [];
+  if (isMockPetsDataSource()) {
+    const approved = listMockPetRecords()
+      .filter((pet) => pet.ownerId === profile.userId && pet.status === "approved")
+      .sort((a, b) =>
+        (b.approvedAt ?? "").localeCompare(a.approvedAt ?? "") ||
+        b.createdAt.localeCompare(a.createdAt) ||
+        b.slug.localeCompare(a.slug),
+      );
+    return {
+      total: approved.length,
+      pets: approved.slice(offset, offset + CATALOG_PAGE_SIZE)
+        .map((pet) => toPublicPet(pet, pet.metrics, profile)),
+    };
+  }
+
+  if (!isYdbConfigured()) return { pets: [], total: 0 };
 
   const result = await withSession((session) =>
     session.executeQuery(
-      `
-DECLARE $owner_id AS Utf8;
-DECLARE $status AS Utf8;
-SELECT ${petColumns()}
-FROM ${TABLES.pets}
-WHERE owner_id = $owner_id AND status = $status
-ORDER BY approved_at DESC, created_at DESC
-LIMIT 200;
-      `,
+      approvedProfilePageQuery(),
       {
-        $owner_id: TypedValues.utf8(ownerId),
+        $owner_id: TypedValues.utf8(profile.userId),
         $status: TypedValues.utf8("approved"),
+        $offset: TypedValues.uint64(offset),
       },
       undefined,
       new ExecuteQuerySettings().withKeepInCache(true),
     ),
   );
 
-  const rows = rowsFromResult(result).map(parsePetRow);
-  const metricsBySlug = await getMetricsBySlugs(rows.map((row) => row.slug));
-  const profilesByUserId = await getOwnerProfilesByRows(rows);
-
-  return rows.map((row) =>
-    toPublicPet(
-      row,
-      metricsBySlug.get(row.slug) ?? EMPTY_METRICS,
-      profilesByUserId.get(row.ownerId),
-    ),
-  );
+  const [count, cards] = result.resultSets ?? [];
+  if (count?.truncated || count?.rows?.length !== 1 || cards?.truncated || !cards?.rows) {
+    throw new Error("Incomplete profile page");
+  }
+  const total = uintAt(rowsFromResult(result)[0], 0);
+  const rows = rowsFromResult({ resultSets: [cards] });
+  if (rows.length !== Math.max(0, Math.min(CATALOG_PAGE_SIZE, total - offset))) {
+    throw new Error("Incomplete profile page");
+  }
+  const metrics = await getMetricsBySlugs(rows.map(row => textAt(row, 0)));
+  const pets = rows.map((row): PetCardData => {
+    const slug = textAt(row, 0);
+    return {
+      slug,
+      displayName: textAt(row, 1),
+      description: textAt(row, 2),
+      spritesheetUrl: toPublicUrl(textAt(row, 3)),
+      kind: parseKind(textAt(row, 4)),
+      tags: parseTags(textAt(row, 5)),
+      publicAuthorEmail: textAt(row, 6) || null,
+      status: "approved",
+      ownerName: profile.displayName,
+      ownerProfileSlug: profile.profileSlug,
+      ownerAvatarUrl: profile.avatarUrl,
+      ...(metrics.get(slug) ?? EMPTY_METRICS),
+    };
+  });
+  return { pets, total };
 }
 
 export async function listApprovedPetsBySlugs(

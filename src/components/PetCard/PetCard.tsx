@@ -11,11 +11,11 @@ import { getPetIdleStripUrl } from "@/lib/pets/asset-urls";
 import { previewCycleDurationMs } from "@/lib/pets/preview-timing";
 import { kindLabelTheme, statusLabelText, statusLabelTheme } from "@/lib/ui/labels";
 import { PET_SHEET, PET_STATES } from "@/lib/pets/types";
-import type { PublicPetSummary } from "@/lib/pets/types";
+import type { PetCardData } from "@/lib/pets/types";
 import "./PetCard.scss";
 
 type PetCardProps = {
-  pet: PublicPetSummary;
+  pet: PetCardData;
   showStatus?: boolean;
   relatedContext?: RelatedPetContext;
 };

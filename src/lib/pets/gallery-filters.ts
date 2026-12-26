@@ -110,7 +110,7 @@ export function buildGalleryHref(
   return query ? `/?${query}` : "/";
 }
 
-export function buildGalleryFirstPageHref(params: SearchParamsInput): string {
+export function buildGalleryFirstPageHref(params: SearchParamsInput, path = "/"): string {
   const search = new URLSearchParams();
   if (params instanceof URLSearchParams) {
     for (const [key, value] of params.entries()) {
@@ -132,7 +132,7 @@ export function buildGalleryFirstPageHref(params: SearchParamsInput): string {
   }
 
   const query = search.toString();
-  return query ? `/?${query}` : "/";
+  return query ? `${path}?${query}` : path;
 }
 
 export function hasGalleryFilters(

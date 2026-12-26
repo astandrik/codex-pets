@@ -5,10 +5,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import {
-  getPaginationItems,
-  PetCatalog,
-} from "@/components/PetCatalog/PetCatalog";
+import { getPaginationItems } from "@/components/PetCatalog/CatalogPagination";
+import { PetCatalog } from "@/components/PetCatalog/PetCatalog";
 import type { PublicPetPayload } from "@/lib/pets/api-payloads";
 
 const navigationMocks = vi.hoisted(() => ({
